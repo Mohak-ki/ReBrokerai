@@ -1,6 +1,209 @@
 (() => {
   const app = document.querySelector('#app');
   const apiBase = window.__BROKERAI_CONFIG__?.apiBaseUrl;
+
+  function getSupabaseConfig() {
+    const cfg = (typeof window !== 'undefined' && window.__BROKERAI_CONFIG__) || {};
+    let lsUrl = '';
+    let lsKey = '';
+    try {
+      lsUrl = localStorage.getItem('brokerai.supabaseUrl') || '';
+      lsKey = localStorage.getItem('brokerai.supabaseAnonKey') || '';
+    } catch {}
+    const url = String(cfg.supabaseUrl || lsUrl || '').trim().replace(/\/+$/, '');
+    const anonKey = String(cfg.supabaseAnonKey || lsKey || '').trim();
+    const adminWhatsApp = String(cfg.adminWhatsApp || '919137000000').replace(/[^0-9]/g, '');
+    return {
+      url,
+      anonKey,
+      adminWhatsApp,
+      configured: Boolean(url && anonKey && /^https?:\/\//i.test(url))
+    };
+  }
+
+  async function supabaseRequest(path, { method = 'GET', body = null, bearerToken = null, prefer = null } = {}) {
+    const { url, anonKey, configured } = getSupabaseConfig();
+    if (!configured) {
+      throw new Error('SUPABASE_NOT_CONFIGURED');
+    }
+    const headers = {
+      apikey: anonKey,
+      'Content-Type': 'application/json'
+    };
+    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    if (prefer) headers.Prefer = prefer;
+    const res = await fetch(`${url}${path}`, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const msg = (data && (data.error_description || data.msg || data.message || data.error)) || `Request failed (${res.status})`;
+      const err = new Error(msg);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  async function sendEmailOtpSupabase(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    if (!normalized || !normalized.includes('@')) {
+      throw new Error('Please enter a valid email address.');
+    }
+    try {
+      // create_user: false guarantees ONLY pre-invited/approved clients in Supabase can receive an OTP
+      await supabaseRequest('/auth/v1/otp', {
+        method: 'POST',
+        body: { email: normalized, create_user: false }
+      });
+      return true;
+    } catch (err) {
+      const m = String(err.message || '').toLowerCase();
+      if (m.includes('signups not allowed') || m.includes('user not found') || err.status === 422 || err.status === 400) {
+        throw new Error('Access restricted to invited brokerage partners. Contact Admin to activate your email.');
+      }
+      if (err.status === 429 || m.includes('rate limit') || m.includes('security purposes')) {
+        throw new Error('Please wait a few seconds before requesting another OTP.');
+      }
+      throw err;
+    }
+  }
+
+  async function verifyEmailOtpSupabase(email, otpCode) {
+    const normalized = String(email || '').trim().toLowerCase();
+    const token = String(otpCode || '').replace(/[^0-9a-zA-Z]/g, '').trim();
+    const session = await supabaseRequest('/auth/v1/verify', {
+      method: 'POST',
+      body: { type: 'email', email: normalized, token }
+    });
+    if (!session || !session.access_token) {
+      throw new Error('Invalid or expired verification code.');
+    }
+
+    // Fetch exact license & package row protected by Row-Level Security
+    const rows = await supabaseRequest(`/rest/v1/approved_clients?email=eq.${encodeURIComponent(normalized)}&select=*`, {
+      method: 'GET',
+      bearerToken: session.access_token
+    });
+    const clientRow = Array.isArray(rows) ? rows[0] : null;
+    if (!clientRow) {
+      throw new Error('Your email is verified, but no active ReBrokerAI license was found. Contact Admin.');
+    }
+    if (clientRow.status !== 'ACTIVE') {
+      throw new Error(`Your workspace license is currently ${clientRow.status}. Contact Admin to reactivate.`);
+    }
+    if (clientRow.expires_at) {
+      const exp = new Date(clientRow.expires_at + 'T23:59:59');
+      if (!isNaN(exp.getTime()) && exp.getTime() < Date.now()) {
+        throw new Error('Your brokerage subscription has expired. Contact Admin to renew.');
+      }
+    }
+    return { session, clientRow };
+  }
+
+  async function upsertSupabaseClientLicense(record) {
+    const { configured } = getSupabaseConfig();
+    if (!configured || !state?.token || !state?.isOwnerAuthenticated) return { synced: false };
+    try {
+      await supabaseRequest('/rest/v1/approved_clients?on_conflict=email', {
+        method: 'POST',
+        bearerToken: state.token,
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: {
+          email: String(record.email || '').trim().toLowerCase(),
+          phone: record.phone || '',
+          owner_name: record.ownerName || 'Principal Broker',
+          agency_name: record.agencyName || 'Brokerage Partner',
+          rera_number: record.reraNumber || 'A51700012345',
+          city: record.city || 'Thane / Mumbai MMR',
+          package_tier: record.plan || 'pro',
+          role: 'PRINCIPAL_BROKER',
+          status: record.status || 'ACTIVE',
+          expires_at: record.expiresAt || null
+        }
+      });
+      return { synced: true };
+    } catch (e) {
+      console.warn('Supabase client sync skipped:', e?.message || e);
+      return { synced: false, error: e?.message };
+    }
+  }
+
+  async function syncSupabaseClientSessionOnBoot() {
+    const { configured } = getSupabaseConfig();
+    if (!configured || !state?.token || !state?.user?.email) return;
+    const email = String(state.user.email).trim().toLowerCase();
+    try {
+      const rows = await supabaseRequest(`/rest/v1/approved_clients?email=eq.${encodeURIComponent(email)}&select=*`, {
+        method: 'GET',
+        bearerToken: state.token
+      });
+      const row = Array.isArray(rows) ? rows[0] : null;
+      if (!row || row.status !== 'ACTIVE') {
+        localStorage.removeItem('brokerai.token');
+        localStorage.removeItem('brokerai.refreshToken');
+        localStorage.removeItem('brokerai.user');
+        localStorage.removeItem('brokerai.owner_auth');
+        state.token = null;
+        state.user = null;
+        state.isOwnerAuthenticated = false;
+        render();
+        return;
+      }
+      const tier = (row.package_tier || 'pro').toLowerCase();
+      state.currentPlan = tier;
+      state.isOwnerAuthenticated = row.role === 'SUPER_ADMIN';
+      state.user = {
+        ...state.user,
+        fullName: row.owner_name || state.user.fullName,
+        role: row.role || state.user.role,
+        phone: row.phone || state.user.phone,
+        agencyName: row.agency_name || state.user.agencyName,
+        packageTier: tier
+      };
+      state.agencySettings = {
+        ...state.agencySettings,
+        agencyName: row.agency_name || state.agencySettings.agencyName,
+        contactPhone: row.phone || state.agencySettings.contactPhone,
+        contactEmail: email,
+        reraNumber: row.rera_number || state.agencySettings.reraNumber
+      };
+      localStorage.setItem('brokerai.currentPlan', tier);
+      localStorage.setItem('brokerai.user', JSON.stringify(state.user));
+      localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
+      if (state.isOwnerAuthenticated) localStorage.setItem('brokerai.owner_auth', 'true');
+      else localStorage.removeItem('brokerai.owner_auth');
+    } catch (err) {
+      if (err.status === 401 && state.refreshToken) {
+        try {
+          const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
+            method: 'POST',
+            body: { refresh_token: state.refreshToken }
+          });
+          if (refreshed?.access_token) {
+            state.token = refreshed.access_token;
+            state.refreshToken = refreshed.refresh_token || state.refreshToken;
+            localStorage.setItem('brokerai.token', state.token);
+            localStorage.setItem('brokerai.refreshToken', state.refreshToken);
+            return syncSupabaseClientSessionOnBoot();
+          }
+        } catch {}
+        localStorage.removeItem('brokerai.token');
+        localStorage.removeItem('brokerai.refreshToken');
+        localStorage.removeItem('brokerai.user');
+        localStorage.removeItem('brokerai.owner_auth');
+        state.token = null;
+        state.user = null;
+        state.isOwnerAuthenticated = false;
+        render();
+      }
+    }
+  }
   
   // Auto-hydrate fresh authentic Thane micro-market pricing on load
   try {
@@ -583,18 +786,21 @@ const demoDocuments = [
 
 
   
-  // Clear any stale demo sessions so Home Page -> OTP login is 100% strictly enforced
+  // Clear any stale demo sessions so Home Page -> Invite-Only Email OTP is strictly enforced
   try {
-    if (localStorage.getItem('brokerai.v185HomeFirst') !== 'true') {
+    if (localStorage.getItem('brokerai.v186SupabaseAuth') !== 'true') {
       localStorage.removeItem('brokerai.token');
+      localStorage.removeItem('brokerai.refreshToken');
       localStorage.removeItem('brokerai.user');
       localStorage.removeItem('brokerai.owner_auth');
       localStorage.removeItem('brokerai.activeLicense');
+      localStorage.setItem('brokerai.v186SupabaseAuth', 'true');
       localStorage.setItem('brokerai.v185HomeFirst', 'true');
       localStorage.setItem('brokerai.v182CleanAuth', 'true');
     }
     if (window.location.hash === '#/login' || window.location.hash === '#login' || window.location.search.includes('logout=true') || window.location.search.includes('clean=true') || window.location.search.includes('auth=otp')) {
       localStorage.removeItem('brokerai.token');
+      localStorage.removeItem('brokerai.refreshToken');
       localStorage.removeItem('brokerai.user');
       localStorage.removeItem('brokerai.owner_auth');
     }
@@ -602,32 +808,30 @@ const demoDocuments = [
 
   let parsedUser = null;
   let storedToken = null;
+  let storedRefreshToken = null;
   let isOwnerAuth = false;
   try {
     storedToken = localStorage.getItem('brokerai.token') || null;
+    storedRefreshToken = localStorage.getItem('brokerai.refreshToken') || null;
     isOwnerAuth = localStorage.getItem('brokerai.owner_auth') === 'true';
     const storedUser = localStorage.getItem('brokerai.user');
     if (storedUser) parsedUser = JSON.parse(storedUser);
   } catch (e) {}
 
-  const initialUser = (storedToken && parsedUser) ? parsedUser : (isOwnerAuth && storedToken ? {
-    fullName: 'Mohak Vaswani',
-    role: 'SUPER_ADMIN',
-    email: 'mohakvaswani7@gmail.com',
-    phone: '+91 91370 00000'
-  } : null);
+  const initialUser = (storedToken && parsedUser) ? parsedUser : null;
 
   const initialHashRoute = (typeof window !== 'undefined' ? (window.location.hash || '').replace(/^#\/?/, '').split('?')[0] : '');
 
   const state = {
-    demo: true,
-    isOwnerAuthenticated: isOwnerAuth && Boolean(storedToken),
-    authStep: 'PHONE', // 'PHONE' | 'OTP'
+    demo: false,
+    isOwnerAuthenticated: isOwnerAuth && Boolean(storedToken) && initialUser?.role === 'SUPER_ADMIN',
+    authStep: 'EMAIL', // 'EMAIL' | 'OTP'
+    authEmail: '',
     authPhone: '',
-    authGeneratedOtp: '849201',
     authRolePreset: null,
     clientMode: (typeof localStorage !== 'undefined' && localStorage.getItem("brokerai.clientMode") === "true") || false,
     token: storedToken,
+    refreshToken: storedRefreshToken,
     currentPlan: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.currentPlan')) || 'starter',
     user: initialUser,
     activeLicense: (typeof localStorage !== 'undefined' && JSON.parse(localStorage.getItem('brokerai.activeLicense') || 'null')) || null,
@@ -2720,8 +2924,7 @@ const demoDocuments = [
               <span>Institutional Real Estate CRM &amp; Deal OS</span>
             </div>
             <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
-              <button type="button" class="home-nav-link" id="home-footer-login-btn" style="font-size:12.5px;">Client OTP Login</button>
-              <a href="#/admin" style="color:#64748b;text-decoration:none;font-weight:550;font-size:12.5px;">Platform Owner Desk</a>
+              <button type="button" class="home-nav-link" id="home-footer-login-btn" style="font-size:12.5px;">Partner OTP Login</button>
             </div>
           </footer>
         </div>
@@ -2736,7 +2939,7 @@ const demoDocuments = [
         render();
         return;
       }
-      state.authStep = 'PHONE';
+      state.authStep = 'EMAIL';
       state.page = 'login';
       window.location.hash = '#/login';
       authView('login');
@@ -2786,225 +2989,80 @@ const demoDocuments = [
 
   function authView(mode = 'login', error = '') {
     const app = document.getElementById('app') || document.querySelector('#app');
+    if (!app) return;
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
-    
-    // -------------------------------------------------------------
-    // STEP 3: WORKSPACE ONBOARDING & PACKAGE CONFIRMATION
-    // -------------------------------------------------------------
-    if (state.authStep === 'ONBOARDING') {
-      const displayPhone = state.authPhone || '9820012345';
-      const formattedPhone = '+91 ' + displayPhone.slice(0, 5) + ' ' + displayPhone.slice(5);
 
-      app.innerHTML = `<main class="auth">
-        <section class="otp-auth-card" style="max-width:460px;">
-          <div class="otp-brand">
-            <span class="otp-brand-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" style="width:20px;height:20px;"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
-            </span>
-            <span>BrokerAI</span>
-          </div>
-
-          <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 12px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:20px;font-size:12px;font-weight:750;color:#1d4ed8;margin-bottom:12px;">
-            <span style="width:6px;height:6px;border-radius:50%;background:#2563eb;"></span>
-            <span>Verified: ${esc(formattedPhone)}</span>
-          </div>
-
-          <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 4px;letter-spacing:-0.02em;">Setup Brokerage Cockpit</h1>
-          <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;">Customize your agency branding and confirm your package access</p>
-
-          <form id="onboard-profile-form" style="text-align:left;">
-            <div class="field" style="margin-bottom:14px;">
-              <label style="font-size:12px;font-weight:750;color:#334155;margin-bottom:4px;display:block;">Principal Broker / Owner Full Name *</label>
-              <input class="input" id="onboard-owner-name" type="text" required placeholder="e.g. Aarav Mehta" value="Aarav Mehta" autofocus style="font-size:14.5px;font-weight:600;" />
-            </div>
-
-            <div class="field" style="margin-bottom:14px;">
-              <label style="font-size:12px;font-weight:750;color:#334155;margin-bottom:4px;display:block;">Agency / Firm Name *</label>
-              <input class="input" id="onboard-agency-name" type="text" required placeholder="e.g. Mehta Prime Realty" value="Mehta Prime Realty" style="font-size:14.5px;font-weight:600;" />
-            </div>
-
-            <div class="field" style="margin-bottom:14px;">
-              <label style="font-size:12px;font-weight:750;color:#334155;margin-bottom:4px;display:block;">Agency MahaRERA Number</label>
-              <input class="input" id="onboard-rera-number" type="text" placeholder="e.g. A51700012345" value="A51700012345" style="font-size:13.5px;" />
-            </div>
-
-            <div class="field" style="margin-bottom:18px;">
-              <label style="font-size:12px;font-weight:750;color:#334155;margin-bottom:4px;display:block;">Subscription Package (Assigned Tier) *</label>
-              <select class="select" id="onboard-plan-select" style="font-size:13.5px;font-weight:750;color:#1e293b;border-color:#2563eb;background:#f8faff;">
-                <option value="pro" selected>⚡ Pro Closer (₹1,200/mo · AI Matchmaker · Touch Signatures · Recommended)</option>
-                <option value="agency">💎 Agency Elite (₹3,000/mo · 20 Seats · Multi-Branch · Invoicing)</option>
-                <option value="starter">✦ Starter Solo (₹600/mo · 1 Seat · Basic Stock)</option>
-              </select>
-            </div>
-
-            <button class="button primary" id="launch-cockpit-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14.5px;font-weight:750;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:12px;box-shadow:0 4px 14px rgba(37,99,235,0.35);">
-              🚀 Launch Pro Closer Workspace
-            </button>
-          </form>
-
-          <div style="margin-top:16px;text-align:center;">
-            <button id="onboard-back-btn" style="background:none;border:none;color:#64748b;font-weight:600;font-size:12.5px;cursor:pointer;">
-              ← Back to Mobile Entry
-            </button>
-          </div>
-        </section>
-      </main>`;
-
-      const onboardForm = document.querySelector('#onboard-profile-form');
-      if (onboardForm) {
-        onboardForm.onsubmit = (e) => {
-          e.preventDefault();
-          const ownerName = (document.querySelector('#onboard-owner-name')?.value || '').trim() || 'Aarav Mehta';
-          const agencyName = (document.querySelector('#onboard-agency-name')?.value || '').trim() || 'Mehta Prime Realty';
-          const reraNumber = (document.querySelector('#onboard-rera-number')?.value || '').trim() || 'A51700012345';
-          const chosenPlan = document.querySelector('#onboard-plan-select')?.value || 'pro';
-
-          state.isOwnerAuthenticated = false;
-          localStorage.removeItem('brokerai.owner_auth');
-          state.currentPlan = chosenPlan;
-          localStorage.setItem('brokerai.currentPlan', chosenPlan);
-
-          state.user = {
-            fullName: ownerName,
-            role: 'PRINCIPAL_BROKER',
-            email: `${ownerName.toLowerCase().replace(/[^a-z]/g, '')}@${agencyName.toLowerCase().replace(/[^a-z]/g, '') || 'agency'}.in`,
-            phone: formattedPhone,
-            agencyName: agencyName,
-            packageTier: chosenPlan
-          };
-          state.token = 'tenant-token-' + Date.now();
-          localStorage.setItem('brokerai.token', state.token);
-          localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-
-          state.agencySettings = {
-            ...state.agencySettings,
-            agencyName: agencyName,
-            contactPhone: formattedPhone,
-            contactEmail: state.user.email,
-            reraNumber: reraNumber,
-            officeAddress: 'Thane West, MMR, Maharashtra'
-          };
-          localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
-
-          // Save/Update in Master Agencies
-          const agencies = getStoredAgencies();
-          const existingIdx = agencies.findIndex(a => (a.phone || '').replace(/[^0-9]/g, '').slice(-10) === displayPhone);
-          const tenantRecord = {
-            id: existingIdx >= 0 ? agencies[existingIdx].id : `tenant-${Date.now()}`,
-            agencyName: agencyName,
-            ownerName: ownerName,
-            phone: formattedPhone,
-            email: state.user.email,
-            reraNumber: reraNumber,
-            city: 'Thane / Mumbai MMR',
-            plan: chosenPlan,
-            monthlyFee: chosenPlan === 'agency' ? 3000 : (chosenPlan === 'pro' ? 1200 : 600),
-            status: 'ACTIVE',
-            joinedDate: new Date().toISOString().slice(0, 10),
-            expiresAt: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-            totalLeads: 0,
-            totalProperties: 0,
-            totalDealsValue: 0
-          };
-          if (existingIdx >= 0) agencies[existingIdx] = tenantRecord;
-          else agencies.unshift(tenantRecord);
-          localStorage.setItem('brokerai.masterAgencies', JSON.stringify(agencies));
-
-          state.authStep = 'PHONE';
-          state.page = 'dashboard';
-          window.location.hash = '#/dashboard';
-          const cap = getPlanCapabilities();
-          showToast(`✓ Welcome, ${ownerName}! Your ${cap.name} workspace for ${agencyName} is live.`, 'success');
-          render();
-        };
-      }
-
-      const backBtn = document.querySelector('#onboard-back-btn');
-      if (backBtn) {
-        backBtn.onclick = () => {
-          state.authStep = 'PHONE';
-          authView('login');
-        };
-      }
-      return;
-    }
-
+    const sbCfg = getSupabaseConfig();
     const isOtpStep = (state.authStep === 'OTP');
+    const waAccessUrl = `https://wa.me/${sbCfg.adminWhatsApp || '919137000000'}?text=${encodeURIComponent('Hello! I would like to request an invited brokerage license for ReBrokerAI.')}`;
 
     if (!isOtpStep) {
       // -------------------------------------------------------------
-      // STEP 1: MOBILE NUMBER ENTRY & 1-CLICK ROLE PRESETS
+      // STEP 1: INVITE-ONLY AUTHORIZED EMAIL ENTRY (SERVER OTP)
       // -------------------------------------------------------------
       app.innerHTML = `<main class="auth">
-        <section class="otp-auth-card">
+        <section class="otp-auth-card" style="max-width:440px;">
           <div class="otp-brand">
             <span class="otp-brand-icon">
               <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" style="width:20px;height:20px;"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
             </span>
-            <span>BrokerAI</span>
+            <span>ReBrokerAI</span>
           </div>
-          <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 4px;letter-spacing:-0.02em;">Sign In with OTP</h1>
-          <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;">Enter your 10-digit mobile number to access your brokerage cockpit</p>
 
-          ${error ? `
-            <div class="notice error" style="margin-bottom:14px;text-align:left;">
-              <div>${esc(error)}</div>
+          <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:999px;font-size:11px;font-weight:700;color:#475569;margin-bottom:12px;">
+            <span>🔒</span>
+            <span>Invite-Only Partner Portal</span>
+          </div>
+
+          <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Partner Sign In</h1>
+          <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;line-height:1.5;">
+            Enter your pre-approved email address to receive a private 6-digit verification code.
+          </p>
+
+          <div id="auth-error-box">
+            ${error ? `<div class="notice error" style="margin-bottom:14px;text-align:left;"><div>${esc(error)}</div></div>` : ''}
+          </div>
+
+          ${!sbCfg.configured ? `
+            <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin-bottom:16px;text-align:left;font-size:12.5px;color:#92400e;line-height:1.5;">
+              <strong>Authentication Setup Pending:</strong> Connect your free Supabase project URL &amp; Anon Key in <code>config.js</code> (or below) to activate private Email OTP verification.
             </div>
           ` : ''}
 
-          <form id="otp-phone-form">
-            <div class="phone-input-wrap">
-              <div class="phone-prefix">
-                <span style="font-size:16px;">🇮🇳</span>
-                <span>+91</span>
-              </div>
-              <input class="phone-input" id="auth-phone-input" type="tel" maxlength="10" placeholder="98200 12345" required autofocus value="${state.authPhone || ''}" />
+          <form id="otp-email-form" style="text-align:left;">
+            <label style="font-size:12px;font-weight:700;color:#334155;display:block;margin-bottom:6px;">Authorized Email Address</label>
+            <div class="phone-input-wrap" style="margin:0 0 16px;padding:4px 12px;">
+              <span style="font-size:15px;padding-right:8px;color:#64748b;">✉️</span>
+              <input class="phone-input" id="auth-email-input" type="email" autocomplete="email" placeholder="partner@agency.in" required autofocus value="${esc(state.authEmail || '')}" style="letter-spacing:0;" />
             </div>
 
-            <button class="button primary" id="send-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:12px;box-shadow:0 4px 14px rgba(37,99,235,0.3);margin-top:4px;">
-              ⚡ Get Verification Code (OTP)
+            <button class="button primary" id="send-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:#0f172a;border-color:#0f172a;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,0.18);">
+              Send 6-Digit Email OTP →
             </button>
           </form>
 
-          <!-- 1-CLICK QUICK ACCESS TEST PROFILES -->
-          <div style="margin-top:22px;border-top:1px solid #f1f5f9;padding-top:16px;">
-            <div style="font-size:11px;font-weight:750;color:#94a3b8;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:10px;text-align:left;">Quick Test Logins (1-Click Evaluation)</div>
-            <div style="display:flex;flex-direction:column;gap:7px;">
-              <button class="role-demo-pill" data-fill-phone="9811122334" data-role-type="PRO" title="Sign in as Pro Closer (₹1,200/mo · Aarav Mehta)">
-                <div>
-                  <div style="font-weight:750;color:#0f172a;font-size:12.5px;">⚡ Pro Closer (Aarav Mehta)</div>
-                  <div style="font-size:11px;color:#64748b;">Mehta Prime Realty · Unlimited AI Matching · ₹1,200/mo</div>
-                </div>
-                <span style="font-size:11px;font-weight:750;color:#2563eb;background:#eff6ff;padding:3px 8px;border-radius:6px;">Use →</span>
-              </button>
+          ${!sbCfg.configured ? `
+            <details style="margin-top:16px;text-align:left;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;">
+              <summary style="cursor:pointer;font-size:12px;font-weight:700;color:#334155;">⚙️ Admin: Connect Free Supabase Auth (Local Browser Test)</summary>
+              <form id="supabase-quick-connect-form" style="display:grid;gap:8px;margin-top:10px;">
+                <input class="input" id="sb-url-input" type="url" required placeholder="https://your-project.supabase.co" style="font-size:12.5px;" />
+                <input class="input" id="sb-key-input" type="text" required placeholder="Supabase anon public key" style="font-size:12.5px;" />
+                <button type="submit" class="button secondary" style="font-size:12px;padding:8px;justify-content:center;">Save Keys &amp; Activate OTP</button>
+              </form>
+            </details>
+          ` : ''}
 
-              <button class="role-demo-pill" data-fill-phone="9820012345" data-role-type="AGENCY" title="Sign in as Agency Elite (₹3,000/mo · 20 Seats)">
-                <div>
-                  <div style="font-weight:750;color:#0f172a;font-size:12.5px;">💎 Agency Elite (Rajesh Gupta)</div>
-                  <div style="font-size:11px;color:#64748b;">Gupta Realty Advisors · 20 Seats · ₹3,000/mo Tier</div>
-                </div>
-                <span style="font-size:11px;font-weight:750;color:#2563eb;background:#eff6ff;padding:3px 8px;border-radius:6px;">Use →</span>
-              </button>
-
-              <button class="role-demo-pill" data-fill-phone="9137000000" data-role-type="OWNER" title="Sign in as Platform Owner & Super Admin">
-                <div>
-                  <div style="font-weight:750;color:#0f172a;font-size:12.5px;">👑 Platform Owner (Mohak Vaswani)</div>
-                  <div style="font-size:11px;color:#64748b;">Full Super Admin Access · All Superpowers Unlocked</div>
-                </div>
-                <span style="font-size:11px;font-weight:750;color:#2563eb;background:#eff6ff;padding:3px 8px;border-radius:6px;">Use →</span>
-              </button>
-            </div>
-          </div>
-
-          <div style="margin-top:18px;padding-top:14px;border-top:1px solid #f1f5f9;display:flex;justify-content:center;">
-            <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:650;cursor:pointer;padding:4px 8px;">
+          <div style="margin-top:20px;padding-top:14px;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:8px;align-items:center;">
+            <a href="${waAccessUrl}" target="_blank" rel="noopener" style="font-size:12.5px;font-weight:650;color:#2563eb;text-decoration:none;">
+              Need an invited license? Request Partner Access →
+            </a>
+            <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
           </div>
         </section>
       </main>`;
 
-      // Event Listeners for Step 1
       const backHomeBtn = document.querySelector('#auth-back-home-btn');
       if (backHomeBtn) {
         backHomeBtn.onclick = () => {
@@ -3013,66 +3071,88 @@ const demoDocuments = [
           homeView();
         };
       }
-      const form = document.querySelector('#otp-phone-form');
-      const phoneInput = document.querySelector('#auth-phone-input');
 
-      // Click on role demo pills
-      document.querySelectorAll('.role-demo-pill').forEach(btn => {
-        btn.onclick = () => {
-          const ph = btn.dataset.fillPhone;
-          if (ph) {
-            state.authPhone = ph;
-            state.authGeneratedOtp = '849201';
-            state.authStep = 'OTP';
-            authView('otp');
-          }
-        };
-      });
-
-      if (form) {
-        form.onsubmit = (e) => {
+      const quickForm = document.querySelector('#supabase-quick-connect-form');
+      if (quickForm) {
+        quickForm.onsubmit = (e) => {
           e.preventDefault();
-          const raw = (phoneInput?.value || '').replace(/[^0-9]/g, '');
-          if (raw.length < 10) {
-            showToast('⚠️ Please enter a valid 10-digit mobile number', 'error');
+          const u = (document.querySelector('#sb-url-input')?.value || '').trim().replace(/\/+$/, '');
+          const k = (document.querySelector('#sb-key-input')?.value || '').trim();
+          if (!/^https?:\/\//i.test(u) || !k) {
+            showToast('Please enter a valid Supabase URL and anon public key.', 'error');
             return;
           }
-          state.authPhone = raw.slice(-10);
-          state.authGeneratedOtp = String(Math.floor(100000 + Math.random() * 900000));
-          state.authStep = 'OTP';
-          authView('otp');
+          localStorage.setItem('brokerai.supabaseUrl', u);
+          localStorage.setItem('brokerai.supabaseAnonKey', k);
+          showToast('✓ Supabase Email OTP connected! Enter your approved email to sign in.', 'success');
+          authView('login');
+        };
+      }
+
+      const form = document.querySelector('#otp-email-form');
+      const emailInput = document.querySelector('#auth-email-input');
+      const sendBtn = document.querySelector('#send-otp-btn');
+      const errBox = document.querySelector('#auth-error-box');
+
+      if (form) {
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          const email = (emailInput?.value || '').trim().toLowerCase();
+          if (!email || !email.includes('@')) {
+            showToast('⚠️ Please enter a valid email address', 'error');
+            return;
+          }
+          if (!getSupabaseConfig().configured) {
+            if (errBox) errBox.innerHTML = `<div class="notice error" style="margin-bottom:14px;text-align:left;">Authentication server not connected yet. Add Supabase keys in config.js or Admin Connect panel.</div>`;
+            return;
+          }
+
+          if (sendBtn) {
+            sendBtn.disabled = true;
+            sendBtn.textContent = 'Sending verification code...';
+          }
+          if (errBox) errBox.innerHTML = '';
+
+          try {
+            await sendEmailOtpSupabase(email);
+            state.authEmail = email;
+            state.authStep = 'OTP';
+            showToast('✓ 6-digit OTP sent to your email inbox!', 'success');
+            authView('otp');
+          } catch (err) {
+            if (errBox) {
+              errBox.innerHTML = `<div class="notice error" style="margin-bottom:14px;text-align:left;">${esc(err.message || 'Could not send OTP.')}</div>`;
+            }
+            showToast(err.message || 'Access restricted', 'error');
+            if (sendBtn) {
+              sendBtn.disabled = false;
+              sendBtn.textContent = 'Send 6-Digit Email OTP →';
+            }
+          }
         };
       }
       return;
     }
 
     // -------------------------------------------------------------
-    // STEP 2: 6-DIGIT OTP VERIFICATION
+    // STEP 2: 6-DIGIT EMAIL OTP VERIFICATION (SERVER VERIFIED)
     // -------------------------------------------------------------
-    const displayPhone = state.authPhone || '9820012345';
-    const otpCode = state.authGeneratedOtp || '849201';
+    const displayEmail = state.authEmail || '';
 
     app.innerHTML = `<main class="auth">
-      <section class="otp-auth-card">
+      <section class="otp-auth-card" style="max-width:440px;">
         <div class="otp-brand">
           <span class="otp-brand-icon">
             <svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" style="width:20px;height:20px;"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
           </span>
-          <span>BrokerAI</span>
+          <span>ReBrokerAI</span>
         </div>
-        <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 4px;letter-spacing:-0.02em;">Verify OTP</h1>
-        <p style="color:#64748b;font-size:13.5px;margin:0 0 16px;">We sent a 6-digit verification code to <strong>+91 ${esc(displayPhone)}</strong></p>
+        <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Check Your Email</h1>
+        <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;line-height:1.5;">
+          Enter the 6-digit code sent to <strong style="color:#0f172a;">${esc(displayEmail)}</strong>
+        </p>
 
-        <!-- SIMULATED SMS BANNER -->
-        <div class="simulated-sms-banner">
-          <span style="font-size:20px;">💬</span>
-          <div style="flex:1;">
-            <div style="font-weight:750;font-size:11.5px;text-transform:uppercase;letter-spacing:0.03em;color:#1e40af;">Instant SMS Simulator</div>
-            <div style="font-size:12.5px;font-weight:600;color:#1e293b;margin-top:2px;">
-              "Your BrokerAI login code is <strong style="color:#2563eb;letter-spacing:1.5px;font-size:14px;font-weight:850;">${otpCode}</strong>. Valid for 5 mins."
-            </div>
-          </div>
-        </div>
+        <div id="otp-verify-error"></div>
 
         <form id="otp-verify-form">
           <div class="otp-boxes-grid">
@@ -3084,116 +3164,143 @@ const demoDocuments = [
             <input type="tel" maxlength="1" class="otp-digit-input" id="otp-box-5" data-idx="5" />
           </div>
 
-          <div style="display:flex;justify-content:center;margin:12px 0 16px;">
-            <button type="button" class="button secondary" id="auto-fill-otp-btn" style="padding:6px 14px;font-size:12px;font-weight:750;border-radius:20px;border-color:#bfdbfe;color:#1d4ed8;background:#eff6ff;">
-              ⚡ Auto-fill OTP (${otpCode})
-            </button>
-          </div>
-
-          <button class="button primary" id="verify-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:linear-gradient(135deg,#2563eb,#1d4ed8);border-radius:12px;box-shadow:0 4px 14px rgba(37,99,235,0.3);">
-            🚀 Verify & Access Workspace
+          <button class="button primary" id="verify-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:#0f172a;border-color:#0f172a;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,0.18);margin-top:6px;">
+            Verify &amp; Enter Workspace →
           </button>
         </form>
 
         <div style="display:flex;justify-content:space-between;align-items:center;margin-top:20px;font-size:12.5px;color:#64748b;">
-          <button id="back-to-phone-btn" style="background:none;border:none;color:#2563eb;font-weight:700;cursor:pointer;padding:0;font-size:12.5px;">
-            ← Change Mobile Number
+          <button type="button" id="back-to-email-btn" style="background:none;border:none;color:#2563eb;font-weight:700;cursor:pointer;padding:0;font-size:12.5px;">
+            ← Change Email
           </button>
-          <span id="resend-timer-text" style="font-size:12px;color:#64748b;">Resend in <strong>28s</strong></span>
+          <button type="button" id="resend-otp-btn" disabled style="background:none;border:none;color:#64748b;font-weight:650;cursor:not-allowed;padding:0;font-size:12px;">
+            Resend in 30s
+          </button>
         </div>
       </section>
     </main>`;
 
-    // Digit Box Logic & Auto-Advance
-    const boxes = [0,1,2,3,4,5].map(i => document.querySelector(`#otp-box-${i}`));
+    const boxes = [0, 1, 2, 3, 4, 5].map(i => document.querySelector(`#otp-box-${i}`));
+    const verifyBtn = document.querySelector('#verify-otp-btn');
+    const errEl = document.querySelector('#otp-verify-error');
+    const resendBtn = document.querySelector('#resend-otp-btn');
 
-    const handleVerify = () => {
+    let resendSeconds = 30;
+    const resendInterval = setInterval(() => {
+      resendSeconds--;
+      if (!document.querySelector('#resend-otp-btn')) {
+        clearInterval(resendInterval);
+        return;
+      }
+      if (resendSeconds <= 0) {
+        clearInterval(resendInterval);
+        resendBtn.disabled = false;
+        resendBtn.style.cursor = 'pointer';
+        resendBtn.style.color = '#2563eb';
+        resendBtn.textContent = 'Resend OTP';
+      } else {
+        resendBtn.textContent = `Resend in ${resendSeconds}s`;
+      }
+    }, 1000);
+
+    if (resendBtn) {
+      resendBtn.onclick = async () => {
+        if (resendBtn.disabled) return;
+        resendBtn.disabled = true;
+        resendBtn.textContent = 'Sending...';
+        try {
+          await sendEmailOtpSupabase(state.authEmail);
+          showToast('✓ New 6-digit OTP sent to your email!', 'success');
+          authView('otp');
+        } catch (err) {
+          showToast(err.message || 'Failed to resend OTP', 'error');
+          resendBtn.disabled = false;
+          resendBtn.textContent = 'Resend OTP';
+        }
+      };
+    }
+
+    let verifying = false;
+    const handleVerify = async () => {
+      if (verifying) return;
       const enteredCode = boxes.map(b => b?.value || '').join('');
       if (enteredCode.length < 6) {
-        showToast('⚠️ Please enter the full 6-digit OTP code', 'error');
+        showToast('⚠️ Please enter the full 6-digit OTP code from your email', 'error');
         return;
       }
 
-      // Resolve Account by Phone
-      const ph = (state.authPhone || '').replace(/[^0-9]/g, '').slice(-10);
-
-      if (ph === '9137000000' || ph.includes('91370')) {
-        // --- 👑 OWNER & SUPER ADMIN ACCESS ---
-        state.isOwnerAuthenticated = true;
-        state.user = {
-          fullName: 'Mohak Vaswani',
-          role: 'SUPER_ADMIN',
-          email: 'mohakvaswani7@gmail.com',
-          phone: '+91 91370 00000',
-          agencyName: 'BrokerAI HQ',
-          packageTier: 'agency'
-        };
-        state.currentPlan = 'agency';
-        state.token = 'owner-token-' + Date.now();
-        localStorage.setItem('brokerai.owner_auth', 'true');
-        localStorage.setItem('brokerai.token', state.token);
-        localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-        localStorage.setItem('brokerai.currentPlan', 'agency');
-        
-        state.authStep = 'PHONE';
-        state.page = 'admin';
-        window.location.hash = '#/admin';
-        showToast('👑 Welcome back, Platform Owner (Mohak Vaswani)!', 'success');
-        render();
-        return;
+      verifying = true;
+      if (verifyBtn) {
+        verifyBtn.disabled = true;
+        verifyBtn.textContent = 'Verifying code...';
       }
+      if (errEl) errEl.innerHTML = '';
 
-      // Check Master Agencies for Existing Tenant
-      const agencies = getStoredAgencies();
-      const match = agencies.find(a => (a.phone || '').replace(/[^0-9]/g, '').slice(-10) === ph);
+      try {
+        const { session, clientRow } = await verifyEmailOtpSupabase(state.authEmail, enteredCode);
+        const planTier = (clientRow.package_tier || 'pro').toLowerCase();
+        const isSuperAdmin = clientRow.role === 'SUPER_ADMIN';
 
-      if (match) {
-        // Existing Broker / Agency
-        const pCode = (match.plan || 'pro').toLowerCase().includes('agency') ? 'agency' : ((match.plan || '').toLowerCase().includes('starter') ? 'starter' : 'pro');
-        state.isOwnerAuthenticated = false;
-        localStorage.removeItem('brokerai.owner_auth');
-        state.currentPlan = pCode;
-        localStorage.setItem('brokerai.currentPlan', pCode);
+        state.isOwnerAuthenticated = isSuperAdmin;
+        if (isSuperAdmin) localStorage.setItem('brokerai.owner_auth', 'true');
+        else localStorage.removeItem('brokerai.owner_auth');
+
+        state.currentPlan = planTier;
+        localStorage.setItem('brokerai.currentPlan', planTier);
 
         state.user = {
-          fullName: match.ownerName,
-          role: 'PRINCIPAL_BROKER',
-          email: match.email || `${match.ownerName.toLowerCase().replace(/[^a-z]/g, '')}@agency.in`,
-          phone: match.phone,
-          agencyName: match.agencyName,
-          packageTier: pCode
+          fullName: clientRow.owner_name || 'Partner Broker',
+          role: clientRow.role || 'PRINCIPAL_BROKER',
+          email: clientRow.email || state.authEmail,
+          phone: clientRow.phone || '',
+          agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
+          packageTier: planTier
         };
-        state.token = 'tenant-token-' + Date.now();
+        state.token = session.access_token;
+        state.refreshToken = session.refresh_token || '';
         localStorage.setItem('brokerai.token', state.token);
+        if (state.refreshToken) localStorage.setItem('brokerai.refreshToken', state.refreshToken);
         localStorage.setItem('brokerai.user', JSON.stringify(state.user));
 
         state.agencySettings = {
           ...state.agencySettings,
-          agencyName: match.agencyName,
-          contactPhone: match.phone,
-          contactEmail: state.user.email,
-          reraNumber: match.reraNumber || 'A51700012345',
-          officeAddress: `${match.city || 'Thane'}, Maharashtra`
+          agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
+          contactPhone: clientRow.phone || state.agencySettings.contactPhone,
+          contactEmail: clientRow.email || state.authEmail,
+          reraNumber: clientRow.rera_number || state.agencySettings.reraNumber,
+          officeAddress: clientRow.city ? `${clientRow.city}, Maharashtra` : state.agencySettings.officeAddress
         };
         localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
 
-        state.authStep = 'PHONE';
-        state.page = 'dashboard';
-        window.location.hash = '#/dashboard';
-        const cap = getPlanCapabilities();
-        showToast(`✓ Welcome back, ${match.ownerName}! (${match.agencyName} · ${cap.badge})`, 'success');
+        clearInterval(resendInterval);
+        state.authStep = 'EMAIL';
+        if (isSuperAdmin) {
+          state.page = 'admin';
+          window.location.hash = '#/admin';
+          showToast(`👑 Welcome back, ${state.user.fullName}!`, 'success');
+        } else {
+          state.page = 'dashboard';
+          window.location.hash = '#/dashboard';
+          const cap = getPlanCapabilities();
+          showToast(`✓ Welcome, ${state.user.fullName}! (${state.user.agencyName} · ${cap.badge})`, 'success');
+        }
         render();
-        return;
+      } catch (err) {
+        verifying = false;
+        if (verifyBtn) {
+          verifyBtn.disabled = false;
+          verifyBtn.textContent = 'Verify & Enter Workspace →';
+        }
+        if (errEl) {
+          errEl.innerHTML = `<div class="notice error" style="margin-bottom:14px;text-align:left;">${esc(err.message || 'Verification failed.')}</div>`;
+        }
+        showToast(err.message || 'Invalid or expired OTP', 'error');
       }
-
-      // First-time Phone Number -> Route to Onboarding Step
-      state.authStep = 'ONBOARDING';
-      authView('onboarding');
     };
 
     boxes.forEach((box, i) => {
       if (!box) return;
-      box.oninput = (e) => {
+      box.oninput = () => {
         const val = box.value.replace(/[^0-9]/g, '');
         box.value = val ? val[0] : '';
         if (val) {
@@ -3226,23 +3333,11 @@ const demoDocuments = [
       };
     });
 
-    const autoFillBtn = document.querySelector('#auto-fill-otp-btn');
-    if (autoFillBtn) {
-      autoFillBtn.onclick = () => {
-        for (let k = 0; k < 6; k++) {
-          if (boxes[k]) {
-            boxes[k].value = otpCode[k] || '0';
-            boxes[k].classList.add('filled');
-          }
-        }
-        handleVerify();
-      };
-    }
-
-    const backBtn = document.querySelector('#back-to-phone-btn');
+    const backBtn = document.querySelector('#back-to-email-btn');
     if (backBtn) {
       backBtn.onclick = () => {
-        state.authStep = 'PHONE';
+        clearInterval(resendInterval);
+        state.authStep = 'EMAIL';
         authView('login');
       };
     }
@@ -10445,15 +10540,18 @@ Password: *${pass}*
     const handleSignOut = () => {
       try {
         localStorage.removeItem('brokerai.token');
+        localStorage.removeItem('brokerai.refreshToken');
         localStorage.removeItem('brokerai.user');
         localStorage.removeItem('brokerai.demo');
         localStorage.removeItem('brokerai.owner_auth');
       } catch (e) {}
       state.token = null;
+      state.refreshToken = null;
       state.user = null;
       state.demo = false;
       state.isOwnerAuthenticated = false;
-      state.authStep = 'PHONE';
+      state.authStep = 'EMAIL';
+      state.authEmail = '';
       state.authPhone = '';
       document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
       window.location.hash = '#/login';
@@ -16442,6 +16540,10 @@ Best regards,
               <input class="input" name="ownerName" required placeholder="e.g. Ramesh Kulkarni" />
             </div>
             <div class="field">
+              <label>Authorized Login Email (for OTP) *</label>
+              <input class="input" name="email" type="email" required placeholder="e.g. ramesh@skylinerealty.in" />
+            </div>
+            <div class="field">
               <label>WhatsApp Mobile Number *</label>
               <input class="input" name="phone" required placeholder="+91 98200 54321" />
             </div>
@@ -16449,7 +16551,7 @@ Best regards,
               <label>City / Micro-Market</label>
               <input class="input" name="city" placeholder="e.g. Thane West / Pokhran" value="Thane West" />
             </div>
-            <div class="field">
+            <div class="field full">
               <label>Agency MahaRERA Number</label>
               <input class="input" name="reraNumber" placeholder="e.g. A51700088990" value="A517000" />
             </div>
@@ -16510,10 +16612,11 @@ Best regards,
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-grant')) drawer.querySelector('#cancel-grant').onclick = close;
 
-    if (drawer.querySelector('#save-grant')) drawer.querySelector('#save-grant').onclick = () => {
+    if (drawer.querySelector('#save-grant')) drawer.querySelector('#save-grant').onclick = async () => {
       const form = new FormData(drawer.querySelector('#grant-package-form'));
       const agencyName = form.get('agencyName')?.trim();
       const ownerName = form.get('ownerName')?.trim();
+      const email = form.get('email')?.trim().toLowerCase();
       const phone = form.get('phone')?.trim();
       const reraNumber = form.get('reraNumber')?.trim() || 'A51700099887';
       const city = form.get('city')?.trim() || 'Thane';
@@ -16521,8 +16624,8 @@ Best regards,
       const tenure = Number(form.get('tenure')) || 12;
       const status = form.get('status');
 
-      if (!agencyName || !ownerName || !phone) {
-        drawer.querySelector('#grant-notice').innerHTML = '<div class="notice error">Please fill in Agency Name, Agent Name, and WhatsApp Phone.</div>';
+      if (!agencyName || !ownerName || !email || !phone) {
+        drawer.querySelector('#grant-notice').innerHTML = '<div class="notice error">Please fill in Agency Name, Agent Name, Authorized Login Email, and WhatsApp Phone.</div>';
         return;
       }
 
@@ -16532,7 +16635,7 @@ Best regards,
         agencyName,
         ownerName,
         phone,
-        email: `${ownerName.toLowerCase().replace(/[^a-z]/g, '')}@agency.in`,
+        email,
         reraNumber,
         city,
         plan,
@@ -16547,14 +16650,15 @@ Best regards,
 
       agencies.unshift(newAgency);
       localStorage.setItem('brokerai.masterAgencies', JSON.stringify(agencies));
-      
+      const syncRes = await upsertSupabaseClientLicense(newAgency);
+
       const hostOrigin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://www.rebrokerai.in';
       const planTitle = plan === 'agency' ? 'Agency Elite (₹3,000/mo)' : (plan === 'pro' ? 'Pro Closer (₹1,200/mo)' : 'Starter Solo (₹600/mo)');
-      const waText = `Hello ${ownerName} Ji!%0A%0AYour *BrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been granted by the Platform Owner.%0A%0A🔑 *Direct Secure Login Link:*%0A${hostOrigin}/%0A%0A📱 *Login Mobile:* ${phone}%0A⚡ *Access Method:* Enter your 10-digit number to receive your OTP verification code.`;
+      const waText = `Hello ${ownerName} Ji!%0A%0AYour *ReBrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been activated.%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${email}%0A⚡ *Access Method:* Enter your authorized email above to receive your private 6-digit OTP code in your inbox.`;
       const waUrl = `https://api.whatsapp.com/send?phone=${phone.replace(/[^0-9]/g, '')}&text=${waText}`;
-      
-      logAuditEvent(`👑 Granted package ${planTitle} to ${agencyName} for ${ownerName} (${phone})`);
-      showToast(`✓ Granted package "${planTitle}" to ${agencyName}! Opening WhatsApp...`, 'success');
+
+      logAuditEvent(`👑 Granted package ${planTitle} to ${agencyName} for ${ownerName} (${email})`);
+      showToast(syncRes.synced ? `✓ Synced ${agencyName} to Supabase & opening WhatsApp...` : `✓ Saved ${agencyName}! Remember to add ${email} in Supabase Auth Users.`, 'success');
       close();
       window.open(waUrl, '_blank');
       superAdminView();
@@ -16624,7 +16728,12 @@ Best regards,
         return;
       }
 
-      if (!state.token && hash !== '#/admin' && !hash.startsWith('#/admin') && !hash.startsWith('#admin')) {
+      if (!state.token) {
+        if (route === 'admin' || route === 'super-admin') {
+          state.page = 'login';
+          authView('login', 'Sign in with your authorized Super Admin email OTP to access Owner Desk.');
+          return;
+        }
         state.page = 'home';
         homeView();
         return;
@@ -16696,8 +16805,15 @@ Best regards,
         state.page = 'pricing';
         pricingView();
       } else if (route === 'admin' || route === 'super-admin') {
-        state.page = 'admin';
-        superAdminView();
+        if (!state.isOwnerAuthenticated && state.user?.role !== 'SUPER_ADMIN') {
+          showToast('🔒 Super Admin authorization required.', 'error');
+          state.page = 'dashboard';
+          window.location.hash = '#/dashboard';
+          dashboard();
+        } else {
+          state.page = 'admin';
+          superAdminView();
+        }
       } else {
         state.page = 'dashboard';
         dashboard();
@@ -16788,6 +16904,7 @@ Best regards,
   window.settingsView = settingsView;
 
   if (typeof initMasterSessionTracker === 'function') initMasterSessionTracker();
+  if (state.token) syncSupabaseClientSessionOnBoot();
 
   render();
 })();
