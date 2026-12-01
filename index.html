@@ -46,7 +46,7 @@
     <link rel="apple-touch-icon" href="assets/icon-192.svg" />
     <link rel="icon" type="image/svg+xml" href="assets/icon-192.svg" />
 
-    <link rel="stylesheet" href="assets/styles.css?v=187" />
+    <link rel="stylesheet" href="assets/styles.css?v=188" />
   </head>
   <body>
     <div id="app">
@@ -77,12 +77,12 @@
         </section>
       </div>
     </div>
-    <script src="config.js?v=187"></script>
-    <script src="assets/app.js?v=187"></script>
+    <script src="config.js?v=188"></script>
+    <script src="assets/app.js?v=188"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=187')
+          navigator.serviceWorker.register('./sw.js?v=188')
             .then(reg => {
               console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
               reg.update();

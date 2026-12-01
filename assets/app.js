@@ -10,7 +10,7 @@
       lsUrl = localStorage.getItem('brokerai.supabaseUrl') || '';
       lsKey = localStorage.getItem('brokerai.supabaseAnonKey') || '';
     } catch {}
-    const url = String(cfg.supabaseUrl || lsUrl || '').trim().replace(/\/+$/, '');
+    const url = String(cfg.supabaseUrl || lsUrl || '').trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
     const anonKey = String(cfg.supabaseAnonKey || lsKey || '').trim();
     const adminWhatsApp = String(cfg.adminWhatsApp || '919137000000').replace(/[^0-9]/g, '');
     return {
