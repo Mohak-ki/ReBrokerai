@@ -583,13 +583,14 @@ const demoDocuments = [
 
 
   
-  // Clear any stale demo sessions so OTP login is 100% strictly enforced
+  // Clear any stale demo sessions so Home Page -> OTP login is 100% strictly enforced
   try {
-    if (localStorage.getItem('brokerai.v182CleanAuth') !== 'true') {
+    if (localStorage.getItem('brokerai.v185HomeFirst') !== 'true') {
       localStorage.removeItem('brokerai.token');
       localStorage.removeItem('brokerai.user');
       localStorage.removeItem('brokerai.owner_auth');
       localStorage.removeItem('brokerai.activeLicense');
+      localStorage.setItem('brokerai.v185HomeFirst', 'true');
       localStorage.setItem('brokerai.v182CleanAuth', 'true');
     }
     if (window.location.hash === '#/login' || window.location.hash === '#login' || window.location.search.includes('logout=true') || window.location.search.includes('clean=true') || window.location.search.includes('auth=otp')) {
@@ -2482,7 +2483,7 @@ const demoDocuments = [
               <span class="home-logo-mark">
                 <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="white" stroke-width="2.4"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
               </span>
-              <span class="home-logo-text">BrokerAI</span>
+              <span class="home-logo-text">ReBrokerAI</span>
               <span class="home-logo-tag">CRM OS</span>
             </a>
 
@@ -2509,7 +2510,7 @@ const demoDocuments = [
           <div class="home-container">
             <div class="home-eyebrow">
               <span class="home-eyebrow-dot"></span>
-              <span>Indian Real Estate Brokerage OS · Residential & Commercial</span>
+              <span>ReBrokerAI · Indian Real Estate Brokerage OS · Residential & Commercial</span>
             </div>
 
             <h1 class="home-hero-title">
@@ -2714,7 +2715,7 @@ const demoDocuments = [
 
           <footer class="home-footer">
             <div style="display:flex;align-items:center;gap:8px;">
-              <strong style="color:#0f172a;">BrokerAI</strong>
+              <strong style="color:#0f172a;">ReBrokerAI</strong>
               <span>·</span>
               <span>Institutional Real Estate CRM &amp; Deal OS</span>
             </div>
@@ -16573,7 +16574,8 @@ Best regards,
     state.currentPlan = localStorage.getItem('brokerai.currentPlan') || state.currentPlan || 'starter';
 
     try {
-      let hash = window.location.hash || (state.token ? '#/dashboard' : '#/home');
+      const rawHash = window.location.hash || '';
+      let hash = rawHash || '#/home';
 
       // 0. CHECK PRIVATE STAGING GATE
       if (isPrivateGateActive() && !isPrivateUnlocked() && hash !== '#/admin' && !hash.startsWith('#/admin')) {
@@ -16588,7 +16590,7 @@ Best regards,
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const pParam = urlParams.get('p') || urlParams.get('prop') || urlParams.get('id');
-        if (pParam && (!hash || hash === '#' || hash === '#/' || hash === '#/home' || hash === '#/dashboard')) {
+        if (pParam && (!rawHash || rawHash === '#' || rawHash === '#/' || rawHash === '#/home' || rawHash === '#/dashboard')) {
           if (typeof clientMicrositeView === 'function') {
             clientMicrositeView(pParam);
             return;
@@ -16609,7 +16611,8 @@ Best regards,
 
       let route = hash.replace(/^#\/?/, '').split('?')[0];
 
-      if (route === 'home' || route === 'welcome' || route === 'landing') {
+      // Always land on Homepage first when visiting root URL ("" / "#" / "#/" / "#/home")
+      if (!rawHash || rawHash === '#' || rawHash === '#/' || route === '' || route === 'home' || route === 'welcome' || route === 'landing') {
         state.page = 'home';
         homeView();
         return;

@@ -6,29 +6,83 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
-    <meta name="theme-color" content="#0b0f19" />
-    <meta name="description" content="Institutional Real Estate CRM & Deal Cockpit for Indian Brokers" />
+    <meta name="theme-color" content="#0f172a" />
+    <title>ReBrokerAI — Minimalist Real Estate CRM &amp; Brokerage OS</title>
+    <meta name="description" content="ReBrokerAI (BrokerAI) is an institutional Real Estate CRM &amp; Deal OS for Indian brokerages. Manage Residential &amp; Commercial buyer leads, verified inventory, AI matchmaking, site visits, digital Leave &amp; License agreements with signatures, and commission splits via mobile OTP." />
+    <meta name="keywords" content="ReBroker, ReBrokerAI, BrokerAI, Real Estate CRM India, Real Estate Brokerage Software, MahaRERA CRM, Property Matchmaker, Leave and License Agreement, Commission Ledger" />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://www.rebrokerai.in/" />
+
+    <!-- Open Graph / Social Search Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ReBrokerAI" />
+    <meta property="og:url" content="https://www.rebrokerai.in/" />
+    <meta property="og:title" content="ReBrokerAI — Minimalist Real Estate CRM &amp; Brokerage OS" />
+    <meta property="og:description" content="Manage Residential &amp; Commercial buyer leads, inventory, AI matching, site visits, legal PDFs with signatures, and commission splits in one calm cockpit." />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="ReBrokerAI — Real Estate CRM &amp; Brokerage OS" />
+    <meta name="twitter:description" content="Quiet precision for high-closing real estate teams. Residential &amp; Commercial CRM, AI Matchmaker, Legal Vault &amp; OTP Workspace." />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "ReBrokerAI",
+        "alternateName": ["ReBroker", "BrokerAI"],
+        "url": "https://www.rebrokerai.in/",
+        "applicationCategory": "BusinessApplication",
+        "operatingSystem": "Web, iOS, Android",
+        "description": "Institutional Real Estate CRM and Deal Operating System for Residential and Commercial Indian brokerages with AI Matchmaking, Legal Vault PDFs, E-Signatures, and Mobile OTP workspaces."
+      }
+    </script>
     
     <!-- PWA & Mobile Meta Tags -->
     <link rel="manifest" href="manifest.json" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <meta name="apple-mobile-web-app-title" content="BrokerAI" />
+    <meta name="apple-mobile-web-app-title" content="ReBrokerAI" />
     <link rel="apple-touch-icon" href="assets/icon-192.svg" />
     <link rel="icon" type="image/svg+xml" href="assets/icon-192.svg" />
 
-    <title>BrokerAI — Institutional Brokerage OS</title>
-    <link rel="stylesheet" href="assets/styles.css?v=184" />
+    <link rel="stylesheet" href="assets/styles.css?v=185" />
   </head>
   <body>
-    <div id="app"></div>
-    <script src="config.js?v=184"></script>
-    <script src="assets/app.js?v=184"></script>
+    <div id="app">
+      <!-- Pre-rendered SEO & Instant Minimalist Homepage Shell -->
+      <div class="home-shell">
+        <div class="home-nav-wrap">
+          <header class="home-nav">
+            <a class="home-logo" href="#/home">
+              <span class="home-logo-mark">✦</span>
+              <span class="home-logo-text">ReBrokerAI</span>
+              <span class="home-logo-tag">CRM OS</span>
+            </a>
+            <div class="home-nav-actions">
+              <a class="home-btn-ghost" href="#/login" style="text-decoration:none;">Sign In</a>
+              <a class="home-btn-primary" href="#/login" style="text-decoration:none;">OTP Login →</a>
+            </div>
+          </header>
+        </div>
+        <section class="home-hero">
+          <div class="home-container">
+            <div class="home-eyebrow">
+              <span class="home-eyebrow-dot"></span>
+              <span>ReBrokerAI · Indian Real Estate Brokerage OS · Residential &amp; Commercial</span>
+            </div>
+            <h1 class="home-hero-title">Quiet precision for <span>high-closing</span> real estate teams.</h1>
+            <p class="home-hero-sub">One minimalist operating system to manage Residential &amp; Commercial buyer leads, verified inventory, AI matchmaking, site visits, minimal legal PDFs with signatures, and commission splits—secured via mobile OTP.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+    <script src="config.js?v=185"></script>
+    <script src="assets/app.js?v=185"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=184')
+          navigator.serviceWorker.register('./sw.js?v=185')
             .then(reg => {
               console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
               reg.update();
