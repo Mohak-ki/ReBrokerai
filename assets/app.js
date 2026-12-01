@@ -12,7 +12,7 @@
     } catch {}
     const url = String(cfg.supabaseUrl || lsUrl || '').trim().replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
     const anonKey = String(cfg.supabaseAnonKey || lsKey || '').trim();
-    const adminWhatsApp = String(cfg.adminWhatsApp || '919137000000').replace(/[^0-9]/g, '');
+    const adminWhatsApp = String(cfg.adminWhatsApp || '917506215806').replace(/[^0-9]/g, '');
     return {
       url,
       anonKey,
@@ -1037,7 +1037,7 @@ const demoDocuments = [
     const agency = (state && state.agencySettings && state.agencySettings.agencyName) || 'My Agency';
     const brokerName = (state && state.user && state.user.fullName) || 'Broker';
     const waText = encodeURIComponent(`Hello Mohak Ji!\n\nI want to upgrade my BrokerAI package to *${requiredPlanName} (${reqPrice})* for *${agency}* (Broker: ${brokerName}).\n\nPlease share the payment details for activation.`);
-    const waUrl = `https://wa.me/919137000000?text=${waText}`;
+    const waUrl = `https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${waText}`;
     
     return `
       <div style="max-width:760px;margin:36px auto;padding:36px 32px;background:#ffffff;border-radius:24px;border:1px solid #e2e8f0;box-shadow:0 16px 40px rgba(0,0,0,0.06);text-align:center;box-sizing:border-box;">
@@ -1749,7 +1749,7 @@ const demoDocuments = [
       return render();
     }
 
-    const salesPhone = '919820000000';
+    const salesPhone = getSupabaseConfig().adminWhatsApp;
     const waPurchaseMsg = encodeURIComponent(
       'Hi BrokerAI! I want to purchase the VIP BrokerAI License via UPI. Please share pricing and QR code.'
     );
@@ -1869,7 +1869,7 @@ const demoDocuments = [
           state.isOwnerAuthenticated = true;
           try {
             localStorage.setItem('brokerai.owner_auth', 'true');
-            state.user = { fullName: 'Mohak Vaswani', role: 'SUPER_ADMIN', email: 'mohakvaswani7@gmail.com', phone: '+91 91370 00000' };
+            state.user = { fullName: 'Mohak Vaswani', role: 'SUPER_ADMIN', email: 'mohakvaswani7@gmail.com', phone: '+91 75062 15806' };
             localStorage.setItem('brokerai.user', JSON.stringify(state.user));
           } catch (e) {}
 
@@ -3104,7 +3104,7 @@ const demoDocuments = [
 
     const sbCfg = getSupabaseConfig();
     const isOtpStep = (state.authStep === 'OTP');
-    const waAccessUrl = `https://wa.me/${sbCfg.adminWhatsApp || '919137000000'}?text=${encodeURIComponent('Hello! I would like to request an invited brokerage license for ReBrokerAI.')}`;
+    const waAccessUrl = `https://wa.me/${sbCfg.adminWhatsApp || '917506215806'}?text=${encodeURIComponent('Hello! I would like to request an invited brokerage license for ReBrokerAI.')}`;
 
     if (!isOtpStep) {
       // -------------------------------------------------------------
@@ -15678,7 +15678,7 @@ Best regards,
         `🎉 Savings: ₹${totalSaved.toLocaleString('en-IN')}\n\n` +
         `Please share the UPI QR code / NEFT details for instant activation.`
       );
-      window.open(`https://wa.me/919820000000?text=${waMsg}`, '_blank');
+      window.open(`https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${waMsg}`, '_blank');
       showToast('Opening WhatsApp order desk...', 'success');
       close();
     };
@@ -16437,9 +16437,9 @@ Best regards,
               <div style="background:#ffffff;padding:10px 12px;border-radius:8px;border:1px solid #cbd5e1;display:flex;justify-content:space-between;align-items:center;">
                 <div>
                   <div style="font-size:11px;color:#64748b;font-weight:700;">WHATSAPP ORDER DESK</div>
-                  <strong style="color:#0f172a;font-size:14px;">+91 91370 00000</strong>
+                  <strong style="color:#0f172a;font-size:14px;">+${esc(getSupabaseConfig().adminWhatsApp)}</strong>
                 </div>
-                <button class="button secondary" onclick="navigator.clipboard.writeText('+919137000000');showToast('✓ Phone Copied!','success');" style="padding:4px 8px;font-size:11px;">Copy</button>
+                <button class="button secondary" onclick="navigator.clipboard.writeText('+${esc(getSupabaseConfig().adminWhatsApp)}');showToast('✓ Phone Copied!','success');" style="padding:4px 8px;font-size:11px;">Copy</button>
               </div>
 
               <div style="background:#ffffff;padding:10px 12px;border-radius:8px;border:1px solid #cbd5e1;">

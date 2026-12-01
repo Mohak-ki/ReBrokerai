@@ -66,7 +66,7 @@ with check (public.is_rebroker_super_admin());
 insert into public.approved_clients (email, phone, owner_name, agency_name, rera_number, city, package_tier, role, status)
 values (
   'mohakvaswani7@gmail.com',
-  '+91 91370 00000',
+  '+91 75062 15806',
   'Mohak Vaswani',
   'ReBrokerAI HQ',
   'A51700012345',

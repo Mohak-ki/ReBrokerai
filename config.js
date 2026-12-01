@@ -6,5 +6,5 @@ window.__BROKERAI_CONFIG__ = {
   // Free Supabase Auth (Email OTP / Magic Link) + Whitelist Configuration (safe public publishable key; protected by Postgres RLS)
   supabaseUrl: 'https://rkbqhsdrukewjjitbtka.supabase.co',
   supabaseAnonKey: 'sb_publishable_S4QtqzceEEGXfeAvbbnfzQ_rY2gaKcI',
-  adminWhatsApp: '919137000000'
+  adminWhatsApp: '917506215806'
 };
