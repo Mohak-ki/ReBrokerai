@@ -74,21 +74,11 @@
     }
   }
 
-  async function verifyEmailOtpSupabase(email, otpCode) {
+  async function fetchApprovedClientRow(email, accessToken) {
     const normalized = String(email || '').trim().toLowerCase();
-    const token = String(otpCode || '').replace(/[^0-9a-zA-Z]/g, '').trim();
-    const session = await supabaseRequest('/auth/v1/verify', {
-      method: 'POST',
-      body: { type: 'email', email: normalized, token }
-    });
-    if (!session || !session.access_token) {
-      throw new Error('Invalid or expired verification code.');
-    }
-
-    // Fetch exact license & package row protected by Row-Level Security
     const rows = await supabaseRequest(`/rest/v1/approved_clients?email=eq.${encodeURIComponent(normalized)}&select=*`, {
       method: 'GET',
-      bearerToken: session.access_token
+      bearerToken: accessToken
     });
     const clientRow = Array.isArray(rows) ? rows[0] : null;
     if (!clientRow) {
@@ -103,7 +93,127 @@
         throw new Error('Your brokerage subscription has expired. Contact Admin to renew.');
       }
     }
+    return clientRow;
+  }
+
+  function hydrateApprovedClientSession({ accessToken, refreshToken = '', clientRow, emailFallback = '' }) {
+    const planTier = (clientRow.package_tier || 'pro').toLowerCase();
+    const isSuperAdmin = clientRow.role === 'SUPER_ADMIN';
+
+    state.isOwnerAuthenticated = isSuperAdmin;
+    if (isSuperAdmin) localStorage.setItem('brokerai.owner_auth', 'true');
+    else localStorage.removeItem('brokerai.owner_auth');
+
+    state.currentPlan = planTier;
+    localStorage.setItem('brokerai.currentPlan', planTier);
+
+    state.user = {
+      fullName: clientRow.owner_name || 'Partner Broker',
+      role: clientRow.role || 'PRINCIPAL_BROKER',
+      email: clientRow.email || emailFallback,
+      phone: clientRow.phone || '',
+      agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
+      packageTier: planTier
+    };
+    state.token = accessToken;
+    state.refreshToken = refreshToken || '';
+    localStorage.setItem('brokerai.token', state.token);
+    if (state.refreshToken) localStorage.setItem('brokerai.refreshToken', state.refreshToken);
+    localStorage.setItem('brokerai.user', JSON.stringify(state.user));
+
+    state.agencySettings = {
+      ...state.agencySettings,
+      agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
+      contactPhone: clientRow.phone || state.agencySettings.contactPhone,
+      contactEmail: clientRow.email || emailFallback,
+      reraNumber: clientRow.rera_number || state.agencySettings.reraNumber,
+      officeAddress: clientRow.city ? `${clientRow.city}, Maharashtra` : state.agencySettings.officeAddress
+    };
+    localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
+
+    state.authStep = 'EMAIL';
+    return { isSuperAdmin, planTier };
+  }
+
+  async function verifyEmailOtpSupabase(email, otpCode) {
+    const normalized = String(email || '').trim().toLowerCase();
+    const token = String(otpCode || '').replace(/[^0-9a-zA-Z]/g, '').trim();
+    const session = await supabaseRequest('/auth/v1/verify', {
+      method: 'POST',
+      body: { type: 'email', email: normalized, token }
+    });
+    if (!session || !session.access_token) {
+      throw new Error('Invalid or expired verification code.');
+    }
+
+    // Fetch exact license & package row protected by Row-Level Security
+    const clientRow = await fetchApprovedClientRow(normalized, session.access_token);
     return { session, clientRow };
+  }
+
+  async function handleSupabaseMagicLinkRedirect() {
+    const rawHash = typeof window !== 'undefined' ? (window.location.hash || '') : '';
+    const rawSearch = typeof window !== 'undefined' ? (window.location.search || '') : '';
+    const hashParamsStr = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+    const searchParamsStr = rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch;
+
+    const hasToken = hashParamsStr.includes('access_token=');
+    const hasAuthErr = hashParamsStr.includes('error_description=') || searchParamsStr.includes('error_description=');
+    if (!hasToken && !hasAuthErr) return false;
+
+    const params = new URLSearchParams(hasToken || hashParamsStr.includes('error_description=') ? hashParamsStr : searchParamsStr);
+    const errDesc = params.get('error_description');
+    if (errDesc) {
+      state.authStep = 'EMAIL';
+      state.page = 'login';
+      window.location.hash = '#/login';
+      authView('login', errDesc.replace(/\+/g, ' '));
+      return true;
+    }
+
+    const accessToken = params.get('access_token');
+    const refreshToken = params.get('refresh_token') || '';
+    if (!accessToken) return false;
+
+    if (app) {
+      app.innerHTML = `<main class="auth"><section class="otp-auth-card" style="max-width:440px;text-align:center;"><div class="otp-brand" style="justify-content:center;"><span>ReBrokerAI</span></div><h2 style="margin:8px 0;font-size:18px;color:#0f172a;">Verifying Private Access...</h2><p style="font-size:13px;color:#64748b;margin:0;">Checking your approved brokerage license.</p></section></main>`;
+    }
+
+    try {
+      const userObj = await supabaseRequest('/auth/v1/user', {
+        method: 'GET',
+        bearerToken: accessToken
+      });
+      const email = String(userObj?.email || '').trim().toLowerCase();
+      if (!email) throw new Error('Unable to read verified email from Supabase session.');
+
+      const clientRow = await fetchApprovedClientRow(email, accessToken);
+      const { isSuperAdmin } = hydrateApprovedClientSession({
+        accessToken,
+        refreshToken,
+        clientRow,
+        emailFallback: email
+      });
+
+      if (isSuperAdmin) {
+        state.page = 'admin';
+        window.location.hash = '#/admin';
+        showToast(`👑 Welcome back, ${state.user.fullName}!`, 'success');
+      } else {
+        state.page = 'dashboard';
+        window.location.hash = '#/dashboard';
+        const cap = getPlanCapabilities();
+        showToast(`✓ Welcome, ${state.user.fullName}! (${state.user.agencyName} · ${cap.badge})`, 'success');
+      }
+      render();
+      return true;
+    } catch (err) {
+      state.authStep = 'EMAIL';
+      state.page = 'login';
+      window.location.hash = '#/login';
+      authView('login', err?.message || 'Magic link verification failed. Please request a fresh link.');
+      return true;
+    }
   }
 
   async function upsertSupabaseClientLicense(record) {
@@ -3016,7 +3126,7 @@ const demoDocuments = [
 
           <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Partner Sign In</h1>
           <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;line-height:1.5;">
-            Enter your pre-approved email address to receive a private 6-digit verification code.
+            Enter your pre-approved email address to receive a private login link or 6-digit OTP code.
           </p>
 
           <div id="auth-error-box">
@@ -3037,7 +3147,7 @@ const demoDocuments = [
             </div>
 
             <button class="button primary" id="send-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:#0f172a;border-color:#0f172a;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,0.18);">
-              Send 6-Digit Email OTP →
+              Send Private Login Link / OTP →
             </button>
           </form>
 
@@ -3117,7 +3227,7 @@ const demoDocuments = [
             await sendEmailOtpSupabase(email);
             state.authEmail = email;
             state.authStep = 'OTP';
-            showToast('✓ 6-digit OTP sent to your email inbox!', 'success');
+            showToast('✓ Check your email! Click the Log In link or enter your 6-digit OTP.', 'success');
             authView('otp');
           } catch (err) {
             if (errBox) {
@@ -3126,7 +3236,7 @@ const demoDocuments = [
             showToast(err.message || 'Access restricted', 'error');
             if (sendBtn) {
               sendBtn.disabled = false;
-              sendBtn.textContent = 'Send 6-Digit Email OTP →';
+              sendBtn.textContent = 'Send Private Login Link / OTP →';
             }
           }
         };
@@ -3148,9 +3258,12 @@ const demoDocuments = [
           <span>ReBrokerAI</span>
         </div>
         <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Check Your Email</h1>
-        <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;line-height:1.5;">
-          Enter the 6-digit code sent to <strong style="color:#0f172a;">${esc(displayEmail)}</strong>
+        <p style="color:#64748b;font-size:13.5px;margin:0 0 14px;line-height:1.5;">
+          We sent a private login email to <strong style="color:#0f172a;">${esc(displayEmail)}</strong>.
         </p>
+        <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin:0 0 16px;font-size:12px;color:#475569;text-align:left;line-height:1.45;">
+          <strong>2 ways to verify:</strong> Click the <strong>Log In</strong> link inside your email to open automatically, <em>or</em> enter the 6-digit OTP below if your email shows numbers.
+        </div>
 
         <div id="otp-verify-error"></div>
 
@@ -3238,42 +3351,14 @@ const demoDocuments = [
 
       try {
         const { session, clientRow } = await verifyEmailOtpSupabase(state.authEmail, enteredCode);
-        const planTier = (clientRow.package_tier || 'pro').toLowerCase();
-        const isSuperAdmin = clientRow.role === 'SUPER_ADMIN';
-
-        state.isOwnerAuthenticated = isSuperAdmin;
-        if (isSuperAdmin) localStorage.setItem('brokerai.owner_auth', 'true');
-        else localStorage.removeItem('brokerai.owner_auth');
-
-        state.currentPlan = planTier;
-        localStorage.setItem('brokerai.currentPlan', planTier);
-
-        state.user = {
-          fullName: clientRow.owner_name || 'Partner Broker',
-          role: clientRow.role || 'PRINCIPAL_BROKER',
-          email: clientRow.email || state.authEmail,
-          phone: clientRow.phone || '',
-          agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
-          packageTier: planTier
-        };
-        state.token = session.access_token;
-        state.refreshToken = session.refresh_token || '';
-        localStorage.setItem('brokerai.token', state.token);
-        if (state.refreshToken) localStorage.setItem('brokerai.refreshToken', state.refreshToken);
-        localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-
-        state.agencySettings = {
-          ...state.agencySettings,
-          agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
-          contactPhone: clientRow.phone || state.agencySettings.contactPhone,
-          contactEmail: clientRow.email || state.authEmail,
-          reraNumber: clientRow.rera_number || state.agencySettings.reraNumber,
-          officeAddress: clientRow.city ? `${clientRow.city}, Maharashtra` : state.agencySettings.officeAddress
-        };
-        localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
+        const { isSuperAdmin } = hydrateApprovedClientSession({
+          accessToken: session.access_token,
+          refreshToken: session.refresh_token || '',
+          clientRow,
+          emailFallback: state.authEmail
+        });
 
         clearInterval(resendInterval);
-        state.authStep = 'EMAIL';
         if (isSuperAdmin) {
           state.page = 'admin';
           window.location.hash = '#/admin';
@@ -16904,7 +16989,13 @@ Best regards,
   window.settingsView = settingsView;
 
   if (typeof initMasterSessionTracker === 'function') initMasterSessionTracker();
-  if (state.token) syncSupabaseClientSessionOnBoot();
-
-  render();
+  const rawHashBoot = (window.location.hash || '');
+  const rawSearchBoot = (window.location.search || '');
+  const hasCallbackBoot = rawHashBoot.includes('access_token=') || rawHashBoot.includes('error_description=') || rawSearchBoot.includes('error_description=');
+  if (hasCallbackBoot) {
+    handleSupabaseMagicLinkRedirect();
+  } else {
+    if (state.token) syncSupabaseClientSessionOnBoot();
+    render();
+  }
 })();

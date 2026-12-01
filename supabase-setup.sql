@@ -88,9 +88,12 @@ on conflict (email) do update set
 -- insert into public.approved_clients (email, phone, owner_name, agency_name, package_tier, role, status)
 -- values ('client@agency.in', '+91 98200 12345', 'Aarav Mehta', 'Mehta Prime Realty', 'pro', 'PRINCIPAL_BROKER', 'ACTIVE');
 --
--- IMPORTANT IN SUPABASE DASHBOARD:
--- 1) Authentication -> Providers -> Email -> Enable Email OTP.
--- 2) Authentication -> Sign In / Providers -> Turn OFF "Allow new users to sign up" (invite-only!).
--- 3) Authentication -> Email Templates -> Magic Link: replace {{ .ConfirmationURL }} with:
---    Your ReBrokerAI 6-digit login OTP is: <strong>{{ .Token }}</strong>
+-- IMPORTANT IN SUPABASE DASHBOARD (100% FREE TIER):
+-- 1) Authentication -> Providers -> Email -> Turn OFF "Allow new users to sign up" (invite-only!).
+-- 2) Authentication -> URL Configuration -> Set "Site URL" to: https://www.rebrokerai.in
+--    (Add https://www.rebrokerai.in/** to Redirect URLs as well).
+--    With this, Supabase's built-in Magic Link works at Rs 0 with zero template edits!
+-- 3) OPTIONAL (only if you want a 6-digit numeric code instead of Magic Link):
+--    Connect free Custom SMTP (e.g. Gmail App Password / Brevo) in Authentication -> SMTP Settings,
+--    which unlocks Email Templates -> Magic Link so you can use {{ .Token }}.
 -- ============================================================================
