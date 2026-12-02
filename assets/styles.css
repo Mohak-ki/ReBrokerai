@@ -9843,25 +9843,32 @@ body {
 }
 
 /* ==========================================================================
-   MINIMALIST AESTHETIC HOME / LANDING PAGE (.home-shell)
+   UNDERSTATED ARCHITECTURAL REAL ESTATE CRM HOME (.home-shell)
    ========================================================================== */
 .home-shell {
   min-height: 100vh;
-  background: #fafafa;
+  background-color: #f6f5f0;
+  background-image:
+    radial-gradient(ellipse 85% 50% at 50% -10%, rgba(15, 76, 58, 0.08), transparent 65%),
+    radial-gradient(ellipse 65% 45% at 88% 12%, rgba(30, 64, 175, 0.06), transparent 60%),
+    linear-gradient(to right, rgba(15, 23, 42, 0.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.028) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 40px 40px, 40px 40px;
   color: #0f172a;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
+  position: relative;
 }
 
 .home-nav-wrap {
   position: sticky;
   top: 0;
   z-index: 90;
-  background: rgba(250, 250, 250, 0.84);
+  background: rgba(246, 245, 240, 0.86);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
 }
 
 .home-nav {
@@ -9884,14 +9891,15 @@ body {
 }
 
 .home-logo-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: #0f172a;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #0f172a 0%, #1e3a2f 100%);
   display: grid;
   place-items: center;
   color: #ffffff;
   flex-shrink: 0;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.14);
 }
 
 .home-logo-text {
@@ -9993,22 +10001,36 @@ body {
 
 /* Hero Section */
 .home-hero {
-  padding: 76px 0 56px;
+  padding: 64px 0 56px;
   text-align: center;
   position: relative;
+  overflow: hidden;
 }
 
 .home-hero::before {
   content: '';
   position: absolute;
-  top: -40px;
+  top: -60px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(720px, 95vw);
-  height: 360px;
-  background: radial-gradient(ellipse at center, rgba(37, 99, 235, 0.08) 0%, rgba(16, 185, 129, 0.04) 45%, transparent 72%);
+  width: min(960px, 98vw);
+  height: 460px;
+  background: radial-gradient(ellipse at center, rgba(16, 185, 129, 0.09) 0%, rgba(37, 99, 235, 0.07) 42%, rgba(217, 119, 6, 0.04) 68%, transparent 78%);
   pointer-events: none;
   z-index: 0;
+}
+
+.home-hero-skyline {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  width: min(1320px, 110vw);
+  height: 240px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.45;
+  color: #64748b;
 }
 
 .home-hero > * {
@@ -10020,47 +10042,51 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 14px;
+  padding: 6px 15px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 42, 0.09);
-  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
   font-size: 12px;
-  font-weight: 600;
-  color: #475569;
-  margin-bottom: 24px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
+  font-weight: 650;
+  color: #334155;
+  margin-bottom: 22px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
 }
 
 .home-eyebrow-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: #10b981;
-  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+  background: #059669;
+  box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.18);
 }
 
 .home-hero-title {
   font-size: clamp(34px, 5.2vw, 56px);
-  font-weight: 800;
-  line-height: 1.07;
+  font-weight: 850;
+  line-height: 1.08;
   letter-spacing: -0.04em;
   color: #0f172a;
-  max-width: 780px;
-  margin: 0 auto 20px;
+  max-width: 800px;
+  margin: 0 auto 18px;
 }
 
 .home-hero-title span {
-  color: #64748b;
-  font-weight: 650;
+  background: linear-gradient(135deg, #0f766e 0%, #1d4ed8 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  font-weight: 800;
 }
 
 .home-hero-sub {
-  font-size: clamp(15px, 1.8vw, 17.5px);
-  line-height: 1.6;
+  font-size: clamp(15px, 1.8vw, 17px);
+  line-height: 1.62;
   color: #475569;
-  max-width: 610px;
-  margin: 0 auto 32px;
-  font-weight: 420;
+  max-width: 640px;
+  margin: 0 auto 28px;
+  font-weight: 450;
 }
 
 .home-hero-cta {
@@ -10069,17 +10095,17 @@ body {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 52px;
+  margin-bottom: 44px;
 }
 
-/* Interactive Workspace Showcase Frame */
+/* Interactive Real Estate CRM Showcase Frame */
 .home-showcase {
-  max-width: 960px;
+  max-width: 1000px;
   margin: 0 auto;
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.09);
-  border-radius: 20px;
-  box-shadow: 0 24px 60px -15px rgba(15, 23, 42, 0.09), 0 4px 14px rgba(15, 23, 42, 0.03);
+  background: rgba(255, 255, 255, 0.96);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 22px;
+  box-shadow: 0 28px 64px -16px rgba(15, 23, 42, 0.13), 0 4px 16px rgba(15, 23, 42, 0.04);
   overflow: hidden;
   text-align: left;
 }
@@ -10089,10 +10115,102 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 12px 18px;
-  background: #fcfcfd;
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+  background: #f8fafc;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
   gap: 12px;
   flex-wrap: wrap;
+}
+
+.home-crm-frame {
+  display: grid;
+  grid-template-columns: 164px 1fr;
+  min-height: 310px;
+}
+
+.home-crm-rail {
+  background: #0f172a;
+  color: #cbd5e1;
+  padding: 18px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.home-crm-rail-brand {
+  font-size: 12px;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: -0.01em;
+  padding: 0 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.home-crm-rail-item {
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  padding: 7px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  text-align: left;
+  width: 100%;
+  font-family: inherit;
+  transition: all 0.15s ease;
+}
+
+.home-crm-rail-item:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.home-crm-rail-item.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+.home-crm-workspace {
+  padding: 20px 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.home-crm-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.home-crm-kpi {
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.home-crm-kpi-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.home-crm-kpi-val {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin-top: 2px;
 }
 
 .home-window-dots {
@@ -10137,12 +10255,12 @@ body {
 }
 
 .home-showcase-body {
-  padding: 26px 28px;
-  min-height: 250px;
+  padding: 0;
+  min-height: 220px;
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: 24px;
-  align-items: center;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 20px;
+  align-items: stretch;
 }
 
 .home-preview-meta-tag {
@@ -10229,11 +10347,12 @@ body {
 
 /* Hairline Pillar Strip */
 .home-pillars {
-  border-top: 1px solid rgba(15, 23, 42, 0.07);
-  border-bottom: 1px solid rgba(15, 23, 42, 0.07);
-  background: #ffffff;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(10px);
   padding: 36px 0;
-  margin-top: 24px;
+  margin-top: 18px;
 }
 
 .home-pillars-grid {
@@ -10542,6 +10661,15 @@ body {
   .home-workflow-grid {
     grid-template-columns: 1fr 1fr;
   }
+  .home-crm-frame {
+    grid-template-columns: 1fr;
+  }
+  .home-crm-rail {
+    display: none;
+  }
+  .home-crm-kpi-strip {
+    grid-template-columns: repeat(2, 1fr);
+  }
   .home-showcase-body {
     grid-template-columns: 1fr;
   }
@@ -10558,7 +10686,7 @@ body {
     padding: 0 16px;
   }
   .home-hero {
-    padding: 44px 0 36px;
+    padding: 40px 0 32px;
   }
   .home-modules-grid,
   .home-plans-grid,
@@ -10569,8 +10697,8 @@ body {
   .home-section {
     padding: 48px 0;
   }
-  .home-showcase-body {
-    padding: 18px;
+  .home-crm-workspace {
+    padding: 16px;
   }
   .home-workflow-box {
     padding: 24px 18px;

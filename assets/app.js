@@ -2545,63 +2545,63 @@ const demoDocuments = [
 
     const previewSlides = {
       match: {
-        tag: '01 · 2-Way AI Matchmaker',
-        title: 'Pair verified buyers with matching inventory in seconds.',
-        desc: 'Separate Residential (BHK, furnishing, podium parking) and Commercial (sq.ft, frontage, lease tenure) matching algorithms instantly score active buyer requirements against your available stock.',
+        tag: '01 · Property & Buyer Matching',
+        title: 'Find the right flat or shop for your buyer in seconds.',
+        desc: 'Keep Residential (1/2/3 BHK, furnished, parking) and Commercial (offices, shops, sq.ft, lease) properties and buyers separate. Match budget and area automatically without scrolling old chats.',
         bullets: [
-          'Automatic budget, locality, and configuration compatibility scoring',
-          'Supports both Residential (Rent / Sale) & Commercial (Lease / Sale)',
-          '1-click branded WhatsApp pitch & client microsite link sharing'
+          'Instant buyer-to-flat matching by budget, BHK & area',
+          'Works cleanly for Rent, Resale & Commercial Lease',
+          'Send clean flat details to clients on WhatsApp in 1 click'
         ],
         rows: [
-          { title: 'Rahul Sharma · 2 BHK · Hiranandani Estate', sub: 'Budget ₹1.30 Cr – ₹1.55 Cr · Matched to Rodas Enclave', pill: '96% Match', green: true },
-          { title: 'Vikram Shah · Commercial Showroom · Ghodbunder', sub: '650 sq.ft Frontage · Lease Requirement ₹85,000/mo', pill: '93% Match', green: false },
-          { title: 'Neha Desai · Furnished 2 BHK · Majiwada', sub: 'Lease ₹42,000/mo · Direct WhatsApp Pitch Ready', pill: '91% Match', green: true }
+          { title: 'Rahul Sharma · Wants 2 BHK · Hiranandani Estate', sub: 'Budget ₹1.30 Cr – ₹1.55 Cr · Matches Rodas Enclave Flat', pill: '96% Match', green: true },
+          { title: 'Vikram Shah · Wants Showroom · Ghodbunder Rd', sub: '650 sq.ft Ground Floor · Rent Budget ₹85,000/mo', pill: '93% Match', green: false },
+          { title: 'Neha Desai · Wants Furnished 2 BHK · Majiwada', sub: 'Rent ₹42,000/mo · Ready to Share on WhatsApp', pill: '91% Match', green: true }
         ]
       },
       legal: {
-        tag: '02 · Minimal Legal Vault & E-Sign',
-        title: 'Draft, sign, and save clean legal PDFs on the spot.',
-        desc: 'Generate tailored Leave & License Agreements (with custom tenure in months & Lease terminology), Token Advance Receipts, Allotment Letters, and Stamp Duty sheets—saved in crisp minimal typography.',
+        tag: '02 · Agreements, Receipts & Signatures',
+        title: 'Make Rent Agreements & Token Receipts ready to sign.',
+        desc: 'Fill details once and create neat Leave & License Rent Agreements (for 11, 24, 36 or 60 months), Token Advance Slips, Allotment Letters, and Stamp Duty cost sheets as clean PDFs.',
         bullets: [
-          'Custom duration in months (e.g. 11, 24, 36, 60 months) for Residential & Commercial',
-          'Sign directly on screen or upload saved signature from gallery / device',
-          'Minimalist print-ready PDF styling for client-grade documentation'
+          'Set any agreement period in months for House or Shop Rent',
+          'Customer can sign on phone/tablet screen or upload a signature photo',
+          'Clean black-and-white PDF print ready to send on WhatsApp'
         ],
         rows: [
-          { title: 'Leave & License Agreement · Commercial Office', sub: 'Custom 36 Months · Lease ₹1,10,000/mo · E-Signed', pill: 'PDF Ready', green: true },
-          { title: 'MahaRERA Token Deposit Receipt #TR-2026-84', sub: 'Amount ₹1,00,000 · UTR Verified · Digital Seal', pill: 'Verified', green: true },
-          { title: 'Stamp Duty, Registration & EMI Cost Sheet', sub: 'Instant On-Road Breakdown · Share via WhatsApp', pill: 'Instant', green: false }
+          { title: 'Leave & License Agreement · Commercial Office', sub: '36 Months · Rent ₹1,10,000/mo · Client Signed', pill: 'PDF Ready', green: true },
+          { title: 'Token Advance Receipt #TR-2026-84', sub: 'Token ₹1,00,000 · UPI / UTR Saved · Stamp & Sign', pill: 'Verified', green: true },
+          { title: 'Stamp Duty, Registration & EMI Sheet', sub: 'Full Buyer Cost Breakdown · Share on WhatsApp', pill: 'Instant', green: false }
         ]
       },
       pipeline: {
-        tag: '03 · Unified Deals, Visits & Follow-Ups',
-        title: 'Every deal stage, showing, and follow-up in calm focus.',
-        desc: 'Track property visits on an interactive monthly calendar, capture structured post-visit feedback, manage office key hook custody, and keep Residential and Commercial pipelines cleanly organized.',
+        tag: '03 · Visits, Keys & Daily Follow-ups',
+        title: 'Never miss a site visit, key return, or buyer callback.',
+        desc: 'Check today’s site visits on a clear calendar, track which office hook has which flat key, write visit feedback immediately, and hide owner phone numbers when showing on your phone.',
         bullets: [
-          'Interactive Calendar & Daily Showing Agenda with instant reminders',
-          'Office Key Registry + Client Presentation Mode (masks owner numbers)',
-          'Structured follow-ups & deal progression from Lead to Closure'
+          'Daily & monthly site visit calendar with quick notes',
+          'Key Register tracking + Client Mode (hides owner numbers)',
+          'Follow-up reminders from first enquiry to final registration'
         ],
         rows: [
-          { title: '10:30 AM · Rodas Enclave Showing', sub: 'Buyer: Rahul Sharma · Office Key Board (Hook #4)', pill: 'Confirmed', green: true },
-          { title: '03:00 PM · Commercial Clinic Inspection', sub: 'Client: Vikram Shah · Wagle Estate Frontage', pill: 'Commercial', green: false },
-          { title: 'Follow-Up Due · Pooja Deshmukh (3 BHK)', sub: 'High Floor Yeoor Hills View · Negotiation Stage', pill: 'Priority', green: false }
+          { title: '10:30 AM · Rodas Enclave Flat Showing', sub: 'Buyer: Rahul Sharma · Office Key Hook #4', pill: 'Confirmed', green: true },
+          { title: '03:00 PM · Wagle Estate Office Visit', sub: 'Client: Vikram Shah · Road-Facing Commercial Unit', pill: 'Commercial', green: false },
+          { title: 'Callback Today · Pooja Deshmukh (3 BHK)', sub: 'High Floor Flat · Price Negotiation Stage', pill: 'Priority', green: false }
         ]
       },
       agency: {
-        tag: '04 · Commission Splits, GST & Territory Desks',
-        title: 'Built to scale from solo closers to 20-seat brokerages.',
-        desc: 'Automate agency-agent revenue splits, generate 18% GST & TDS compliant brokerage invoices, customize your MahaRERA letterhead, and route leads across regional territory desks.',
+        tag: '04 · Brokerage, Splits & GST Bills',
+        title: 'Track every rupee of brokerage—from solo agent to full team.',
+        desc: 'Calculate 50/50 or custom agent-office splits automatically, print GST & TDS brokerage invoices with your RERA number on top, and manage different area branches in one place.',
         bullets: [
-          'Automated 50/50 or custom Company vs. Agent payout split ledger',
-          '18% GST & TDS statutory brokerage tax invoice generator',
-          'OTP-verified workspace isolation with per-agency MahaRERA branding'
+          'Easy 50/50 or custom Owner vs. Staff brokerage split sheet',
+          'GST & TDS tax bill generator with your brokerage letterhead',
+          'Private OTP login locked to your agency & assigned plan'
         ],
         rows: [
-          { title: 'Closed Deal · Lodha Amara 3 BHK Resale', sub: 'Brokerage ₹2,85,000 · Split 70% Agency / 30% Closer', pill: 'Settled', green: true },
-          { title: 'Tax Invoice #INV-0412 · 18% GST + TDS', sub: 'MahaRERA White-Label Letterhead · Ready to Export', pill: 'GST Ready', green: true },
-          { title: 'Hiranandani Estate Territory Desk', sub: '4 Active Closers · ₹7.4 Cr Monthly Pipeline', pill: 'Active Desk', green: false }
+          { title: 'Deal Closed · Lodha Amara 3 BHK Sale', sub: 'Brokerage ₹2,85,000 · 70% Office / 30% Staff Split', pill: 'Settled', green: true },
+          { title: 'Brokerage Bill #INV-0412 · GST + TDS', sub: 'With Agency Name & RERA Number · PDF Ready', pill: 'Bill Ready', green: true },
+          { title: 'Hiranandani Estate Branch Desk', sub: '4 Agents Active · Daily Deals & Visits On Track', pill: 'Active Branch', green: false }
         ]
       }
     };
@@ -2609,44 +2609,44 @@ const demoDocuments = [
     const crmModules = [
       {
         num: '01',
-        title: 'Residential & Commercial CRM',
-        desc: 'Purpose-built data schemas for both Residential (BHK, carpet area, furnishing, parking) and Commercial (offices, showrooms, frontage sq.ft, lease terms) deals, leads, visits, and follow-ups.',
-        tags: ['Buyer Leads', 'Asset Separation', 'Temp Scoring'],
+        title: 'Buyers, Tenants & Deals Register',
+        desc: 'Save Residential buyers/tenants (BHK, budget, furnishing, parking) and Commercial clients (shops, offices, sq.ft, lease) separately so every call is easy to find.',
+        tags: ['Buyers & Tenants', 'Rent & Resale', 'Hot / Warm Leads'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'
       },
       {
         num: '02',
-        title: 'Inventory, Keys & Client Mode',
-        desc: 'Centralized stock registry with Key Board hook tracking, luxury photo galleries, shareable property microsites, and 1-click Client Presentation Mode that hides owner numbers during live showings.',
-        tags: ['Key Custody', 'Client Microsites', 'Privacy Mask'],
+        title: 'Flats, Shops & Key Register',
+        desc: 'Keep all available flats and shops in one list with photos, key hook numbers, shareable property links, and Client Mode that hides owner contact numbers during visits.',
+        tags: ['Key Hook Tracker', 'Property Links', 'Hide Owner No.'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V7l8-4v18"/><path d="M19 21V11l-6-4"/><path d="M9 9v.01"/><path d="M9 12v.01"/><path d="M9 15v.01"/><path d="M9 18v.01"/></svg>'
       },
       {
         num: '03',
-        title: 'AI Matchmaker & WhatsApp Parser',
-        desc: 'Paste messy broker WhatsApp group messages and convert them into structured leads or properties automatically. Instantly match buyers against active listings by budget, location, and type.',
-        tags: ['Magic Parser', 'Match Score %', '1-Click Pitch'],
+        title: 'WhatsApp Reader & Quick Match',
+        desc: 'Copy-paste any property or requirement message from a broker WhatsApp group and save it neatly in 1 click. Match buyers to matching properties immediately.',
+        tags: ['WhatsApp Paste', 'Auto Match %', '1-Click Share'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275Z"/></svg>'
       },
       {
         num: '04',
-        title: 'Minimal Legal Vault & Signatures',
-        desc: 'Create customizable Leave & License Agreements (flexible month duration & Lease fee clauses), Token Receipts, and Allotment Letters. Draw signatures or upload from gallery/device and export crisp minimal PDFs.',
-        tags: ['Device/Touch Sign', 'Custom Tenure', 'Minimal PDF'],
+        title: 'Rent Agreements & Token Slips',
+        desc: 'Generate Leave & License Rent Agreements (custom months for flats or shops), Token Advance Receipts, and Allotment Letters with screen or photo signatures as clean PDFs.',
+        tags: ['Screen / Photo Sign', 'Any Month Period', 'Clean PDF'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>'
       },
       {
         num: '05',
-        title: 'Calendar, Visits & Follow-Ups',
-        desc: 'Visual monthly calendar paired with showing agendas, post-visit client feedback logging, and prioritized follow-up queues so no high-intent inquiry slips through the cracks.',
-        tags: ['Showing Calendar', 'Visit Feedback', 'Follow-Up Queue'],
+        title: 'Site Visit Calendar & Callbacks',
+        desc: 'See all scheduled flat showings on a simple monthly calendar, note down what the buyer liked or disliked after the visit, and stay ahead on daily follow-up calls.',
+        tags: ['Visit Calendar', 'Visit Notes', 'Callback List'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>'
       },
       {
         num: '06',
-        title: 'Splits, GST & OTP Provisioning',
-        desc: 'Commission split calculations, 18% GST/TDS invoicing, MahaRERA white-label letterheads, multi-branch territory desks, and strict mobile OTP access tailored per brokerage license.',
-        tags: ['OTP Auth', 'GST / TDS Ledger', 'Territory Desks'],
+        title: 'Commission Splits, GST & RERA',
+        desc: 'Calculate agent vs. office brokerage splits, create GST & TDS bills with your agency RERA letterhead, manage branch desks, and protect access with Email OTP login.',
+        tags: ['OTP Login', 'GST / TDS Bills', 'Staff Splits'],
         icon: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>'
       }
     ];
@@ -2686,13 +2686,13 @@ const demoDocuments = [
                 <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="white" stroke-width="2.4"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
               </span>
               <span class="home-logo-text">ReBrokerAI</span>
-              <span class="home-logo-tag">CRM OS</span>
+              <span class="home-logo-tag">Property CRM</span>
             </a>
 
             <nav class="home-nav-links" aria-label="Primary">
-              <button type="button" class="home-nav-link" data-scroll-target="home-overview">Overview</button>
-              <button type="button" class="home-nav-link" data-scroll-target="home-modules">CRM Modules</button>
-              <button type="button" class="home-nav-link" data-scroll-target="home-workflow">Workflow</button>
+              <button type="button" class="home-nav-link" data-scroll-target="home-overview">Home</button>
+              <button type="button" class="home-nav-link" data-scroll-target="home-modules">Features</button>
+              <button type="button" class="home-nav-link" data-scroll-target="home-workflow">How It Works</button>
               <button type="button" class="home-nav-link" data-scroll-target="home-plans">Packages</button>
             </nav>
 
@@ -2709,81 +2709,114 @@ const demoDocuments = [
 
         <!-- HERO SECTION -->
         <section class="home-hero" id="home-overview">
+          <svg class="home-hero-skyline" viewBox="0 0 1440 280" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M0 280V195h56v-42h44v42h28V118h64v77h30v-58h52v58h36V82h78v113h26v-36h48v36h34V96h72v99h24v-68h58v68h32V64h84v131h28v-48h54v48h34v-88h66v88h30v-52h52v52h38V110h74v85h28v-44h56v44h44v85H0Z" fill="none" stroke="rgba(15,23,42,0.09)" stroke-width="1.2"/>
+            <path d="M148 118v162M164 118v162M328 82v198M348 82v198M368 82v198M514 96v184M534 96v184M688 64v216M710 64v216M732 64v216M922 107v173M1160 110v170M1182 110v170" stroke="rgba(15,23,42,0.05)" stroke-width="1"/>
+          </svg>
           <div class="home-container">
             <div class="home-eyebrow">
               <span class="home-eyebrow-dot"></span>
-              <span>ReBrokerAI · Indian Real Estate Brokerage OS · Residential & Commercial</span>
+              <span>ReBrokerAI · Made for Local Property Brokers &amp; Estate Agents</span>
             </div>
 
             <h1 class="home-hero-title">
-              Quiet precision for <span>high-closing</span> real estate teams.
+              Keep every <span>flat, buyer &amp; deal</span> in one neat register.
             </h1>
 
             <p class="home-hero-sub">
-              One minimalist operating system to manage Residential &amp; Commercial buyer leads, verified inventory, AI matchmaking, site visits, minimal legal PDFs with signatures, and commission splits—with private invite-only partner access.
+              Save Residential &amp; Commercial properties, track buyer calls, paste WhatsApp property messages to save listings fast, book site visits, make Rent Agreements &amp; Token Slips, and track your brokerage—all from one simple Real Estate CRM.
             </p>
 
             <div class="home-hero-cta">
               ${isLoggedIn ? `
                 <button type="button" class="home-btn-primary large" id="home-hero-dash-btn">Continue to Workspace →</button>
               ` : `
-                <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a quick demo / partner license trial for my brokerage.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get Started / 7-Day Trial →</a>
+                <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a demo / 7-day free trial for my real estate office.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get 7-Day Free Trial →</a>
                 <button type="button" class="home-btn-ghost large" id="home-hero-otp-btn">Partner Sign In</button>
               `}
-              <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">Explore Modules ↓</button>
+              <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">See All Features ↓</button>
             </div>
 
-            <!-- INTERACTIVE CRM ARCHITECTURE PREVIEW -->
+            <!-- REAL ESTATE CRM DESK PREVIEW -->
             <div class="home-showcase">
               <div class="home-showcase-bar">
                 <div class="home-window-dots" aria-hidden="true">
                   <span></span><span></span><span></span>
                 </div>
                 <div class="home-preview-tabs" id="home-preview-tabs">
-                  <button type="button" class="home-preview-tab active" data-preview-key="match">AI Matchmaker</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="legal">Legal &amp; PDFs</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="pipeline">Visits &amp; Deals</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="agency">Splits &amp; GST</button>
+                  <button type="button" class="home-preview-tab active" data-preview-key="match">Property &amp; Match</button>
+                  <button type="button" class="home-preview-tab" data-preview-key="legal">Agreements &amp; Slips</button>
+                  <button type="button" class="home-preview-tab" data-preview-key="pipeline">Visits &amp; Follow-ups</button>
+                  <button type="button" class="home-preview-tab" data-preview-key="agency">Brokerage &amp; Splits</button>
                 </div>
-                <div style="font-size:11px;font-weight:650;color:#94a3b8;">Live CRM Capabilities</div>
+                <div style="font-size:11px;font-weight:650;color:#64748b;">Inside Your CRM Desk</div>
               </div>
-              <div class="home-showcase-body" id="home-showcase-body">
-                ${renderPreviewSlide('match')}
+              <div class="home-crm-frame">
+                <aside class="home-crm-rail" aria-label="CRM Desk Preview Menu">
+                  <div class="home-crm-rail-brand">Broker Desk</div>
+                  <button type="button" class="home-crm-rail-item active" data-preview-key="match">Flats &amp; Buyers</button>
+                  <button type="button" class="home-crm-rail-item" data-preview-key="pipeline">Site Visits</button>
+                  <button type="button" class="home-crm-rail-item" data-preview-key="legal">Agreements &amp; PDFs</button>
+                  <button type="button" class="home-crm-rail-item" data-preview-key="agency">Commission Ledger</button>
+                </aside>
+                <div class="home-crm-workspace">
+                  <div class="home-crm-kpi-strip">
+                    <div class="home-crm-kpi">
+                      <span class="home-crm-kpi-lbl">Properties</span>
+                      <strong class="home-crm-kpi-val">Flats · Shops · Offices</strong>
+                    </div>
+                    <div class="home-crm-kpi">
+                      <span class="home-crm-kpi-lbl">WhatsApp Entry</span>
+                      <strong class="home-crm-kpi-val">1-Click Save</strong>
+                    </div>
+                    <div class="home-crm-kpi">
+                      <span class="home-crm-kpi-lbl">Site Visits</span>
+                      <strong class="home-crm-kpi-val">Daily Follow-ups</strong>
+                    </div>
+                    <div class="home-crm-kpi">
+                      <span class="home-crm-kpi-lbl">Brokerage Bills</span>
+                      <strong class="home-crm-kpi-val">Splits &amp; GST Ready</strong>
+                    </div>
+                  </div>
+                  <div class="home-showcase-body" id="home-showcase-body">
+                    ${renderPreviewSlide('match')}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- UNDERSTATED PHILOSOPHY STRIP -->
+        <!-- UNDERSTATED PROPERTY BROKER PILLARS -->
         <section class="home-pillars">
           <div class="home-container">
             <div class="home-pillars-grid">
               <div class="home-pillar-item">
-                <div class="home-pillar-num">01 · DUAL ASSET ENGINE</div>
-                <h2 class="home-pillar-title">Residential &amp; Commercial Native</h2>
-                <p class="home-pillar-text">Dedicated fields, filters, and workflows across leads, properties, deals, site visits, follow-ups, and agreements.</p>
+                <div class="home-pillar-num">01 · FLATS &amp; COMMERCIAL SEPARATE</div>
+                <h2 class="home-pillar-title">Homes &amp; Shops Clearly Divided</h2>
+                <p class="home-pillar-text">Switch cleanly between Residential flats/bungalows and Commercial shops/offices across buyers, properties, visits, and deals.</p>
               </div>
               <div class="home-pillar-item">
-                <div class="home-pillar-num">02 · MINIMAL PRINT DOCUMENTS</div>
-                <h2 class="home-pillar-title">Agreements, Receipts &amp; E-Sign</h2>
-                <p class="home-pillar-text">Custom-tenure Leave &amp; License drafts with touch or gallery/device signature upload, exported in clean minimal PDF typography.</p>
+                <div class="home-pillar-num">02 · EASY AGREEMENTS &amp; SIGNATURES</div>
+                <h2 class="home-pillar-title">Rent Agreements, Token Slips &amp; PDF</h2>
+                <p class="home-pillar-text">Set any month duration for Leave &amp; License drafts, take signatures on screen or photo upload, and download clean print-ready PDFs.</p>
               </div>
               <div class="home-pillar-item">
-                <div class="home-pillar-num">03 · VERIFIED ACCESS</div>
-                <h2 class="home-pillar-title">Invite-Only Agency Cockpit</h2>
-                <p class="home-pillar-text">Every licensed partner signs in securely via private email verification to unlock their agency name, owner profile, and assigned tier.</p>
+                <div class="home-pillar-num">03 · SAFE OFFICE LOGIN</div>
+                <h2 class="home-pillar-title">Your Own Private Agency Account</h2>
+                <p class="home-pillar-text">Sign in securely with Email OTP to open your own office name, key list, buyer database, and active package—never mixed with anyone else.</p>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- DETAILED CRM KNOWLEDGE MODULES -->
+        <!-- DETAILED CRM FEATURES -->
         <section class="home-section" id="home-modules">
           <div class="home-container">
             <div class="home-section-head">
-              <div class="home-section-label">System Knowledge &amp; Capabilities</div>
-              <h2 class="home-section-title">Everything inside your brokerage cockpit, clearly structured.</h2>
-              <p class="home-section-sub">Designed to replace scattered spreadsheets, unsearchable WhatsApp chats, and manual Word agreements with six tightly integrated modules.</p>
+              <div class="home-section-label">Simple Tools Built for Daily Brokerage</div>
+              <h2 class="home-section-title">Everything a property office needs, without confusion.</h2>
+              <p class="home-section-sub">Stop losing enquiries inside notebooks, Excel sheets, and old WhatsApp groups. Run your full brokerage desk cleanly in six simple parts.</p>
             </div>
 
             <div class="home-modules-grid">
@@ -2810,30 +2843,30 @@ const demoDocuments = [
         <section class="home-section" id="home-workflow" style="padding-top:0;">
           <div class="home-container">
             <div class="home-workflow-box">
-              <div class="home-section-label">Operational Flow</div>
-              <h2 class="home-section-title" style="margin-bottom:6px;">From raw WhatsApp inquiry to signed closure.</h2>
-              <p class="home-section-sub">How an inquiry moves through ReBrokerAI without friction.</p>
+              <div class="home-section-label">How Your Day Works</div>
+              <h2 class="home-section-title" style="margin-bottom:6px;">From a buyer phone call to closing the deal.</h2>
+              <p class="home-section-sub">Four easy steps that match how every property broker already works.</p>
 
               <div class="home-workflow-grid">
                 <div class="home-step active">
                   <div class="home-step-num">STEP 01</div>
-                  <h3 class="home-step-title">Capture &amp; Classify</h3>
-                  <p class="home-step-desc">Add Residential or Commercial leads manually, import CSVs, or paste raw WhatsApp group messages into the AI parser.</p>
+                  <h3 class="home-step-title">Save Call or WhatsApp</h3>
+                  <p class="home-step-desc">Enter a buyer, tenant, or flat owner directly, upload a sheet, or paste a broker group WhatsApp message to fill details automatically.</p>
                 </div>
                 <div class="home-step">
                   <div class="home-step-num">STEP 02</div>
-                  <h3 class="home-step-title">Match &amp; Pitch</h3>
-                  <p class="home-step-desc">Run 2-way matchmaking against live stock, mask owner numbers via Client Mode, and share luxury microsites on WhatsApp.</p>
+                  <h3 class="home-step-title">Match &amp; Send Options</h3>
+                  <p class="home-step-desc">See which flats or shops fit the buyer’s budget right away, hide owner phone numbers with Client Mode, and share clean links on WhatsApp.</p>
                 </div>
                 <div class="home-step">
                   <div class="home-step-num">STEP 03</div>
-                  <h3 class="home-step-title">Show &amp; Follow Up</h3>
-                  <p class="home-step-desc">Track office key hooks, schedule visits on the monthly calendar, log client feedback, and stay on top of follow-up queues.</p>
+                  <h3 class="home-step-title">Manage Keys &amp; Visits</h3>
+                  <p class="home-step-desc">Check which key hook holds the flat key, mark showings on your calendar, write client feedback, and keep follow-ups on time.</p>
                 </div>
                 <div class="home-step">
                   <div class="home-step-num">STEP 04</div>
-                  <h3 class="home-step-title">Draft, Sign &amp; Settle</h3>
-                  <p class="home-step-desc">Generate Leave &amp; License PDFs with device/touch signatures, issue MahaRERA token receipts, and settle team commission splits.</p>
+                  <h3 class="home-step-title">Sign Papers &amp; Collect Fee</h3>
+                  <p class="home-step-desc">Print Rent Agreements or Token Receipts with signatures, generate GST brokerage bills, and record staff commission splits.</p>
                 </div>
               </div>
             </div>
@@ -2844,9 +2877,9 @@ const demoDocuments = [
         <section class="home-section" id="home-plans" style="padding-top:0;">
           <div class="home-container">
             <div class="home-section-head">
-              <div class="home-section-label">Workspace Tiers</div>
-              <h2 class="home-section-title">Built for solo brokers and multi-branch firms.</h2>
-              <p class="home-section-sub">Request instant activation on WhatsApp, or sign in with your invited partner email.</p>
+              <div class="home-section-label">Simple Monthly Plans</div>
+              <h2 class="home-section-title">Start solo or run a multi-branch property firm.</h2>
+              <p class="home-section-sub">Message us on WhatsApp to start your account, or log in directly with your invited office email.</p>
             </div>
 
             <div class="home-plans-grid">
@@ -2856,30 +2889,30 @@ const demoDocuments = [
                     <span class="home-plan-name">✦ Starter Solo</span>
                   </div>
                   <div class="home-plan-price">₹600 <span>/ month</span></div>
-                  <div class="home-plan-scope">1 Seat · 75 Leads · 50 Properties</div>
+                  <div class="home-plan-scope">1 Broker · 75 Buyers · 50 Properties</div>
                   <div class="home-plan-list">
-                    <div><span>✓</span><span>Local micro-market CRM &amp; Deals Pipeline</span></div>
-                    <div><span>✓</span><span>Site Visits Calendar &amp; Follow-up Agenda</span></div>
+                    <div><span>✓</span><span>Simple Buyers, Properties &amp; Deals Register</span></div>
+                    <div><span>✓</span><span>Site Visit Calendar &amp; Callback Reminders</span></div>
                     <div><span>✓</span><span>Stamp Duty, Registration &amp; EMI Calculator</span></div>
-                    <div><span>✓</span><span>1-Click WhatsApp Pitch Generator</span></div>
+                    <div><span>✓</span><span>1-Click WhatsApp Property Message Share</span></div>
                   </div>
                 </div>
-                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Starter Solo (₹600/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Starter on WhatsApp →'}</button>
+                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Starter Solo (₹600/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Start Starter on WhatsApp →'}</button>
               </div>
 
               <div class="home-plan-card featured">
                 <div>
                   <div class="home-plan-head">
                     <span class="home-plan-name">⚡ Pro Closer</span>
-                    <span class="home-plan-badge">RECOMMENDED</span>
+                    <span class="home-plan-badge">MOST POPULAR</span>
                   </div>
                   <div class="home-plan-price">₹1,200 <span>/ month</span></div>
-                  <div class="home-plan-scope">3 Seats · Unlimited Leads &amp; Inventory</div>
+                  <div class="home-plan-scope">Up to 3 Staff · Unlimited Buyers &amp; Flats</div>
                   <div class="home-plan-list">
-                    <div><span>✓</span><span>2-Way AI Buyer ↔ Property Matchmaking</span></div>
-                    <div><span>✓</span><span>WhatsApp Magic Parser for broker chats</span></div>
-                    <div><span>✓</span><span>Legal Vault: Agreements, Touch/Device Sign &amp; Minimal PDFs</span></div>
-                    <div><span>✓</span><span>Token Receipts &amp; Client Presentation Mode</span></div>
+                    <div><span>✓</span><span>Automatic Buyer ↔ Property Matching</span></div>
+                    <div><span>✓</span><span>Paste WhatsApp Messages to Save Properties Fast</span></div>
+                    <div><span>✓</span><span>Rent Agreements, Signatures &amp; Clean PDFs</span></div>
+                    <div><span>✓</span><span>Token Advance Slips &amp; Owner-Number Privacy Mode</span></div>
                   </div>
                 </div>
                 <button type="button" class="home-btn-primary home-plan-cta" data-plan-name="Pro Closer (₹1,200/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Get Pro Closer on WhatsApp →'}</button>
@@ -2891,12 +2924,12 @@ const demoDocuments = [
                     <span class="home-plan-name">💎 Agency Elite</span>
                   </div>
                   <div class="home-plan-price">₹3,000 <span>/ month</span></div>
-                  <div class="home-plan-scope">20 Seats · Multi-Branch Territory Desks</div>
+                  <div class="home-plan-scope">20 Staff · Multiple Area Branches</div>
                   <div class="home-plan-list">
-                    <div><span>✓</span><span>Everything in Pro Closer + 20 Team Seats</span></div>
-                    <div><span>✓</span><span>Multi-Branch Territory Desk Lead Routing</span></div>
-                    <div><span>✓</span><span>MahaRERA White-Label Letterhead &amp; Seal</span></div>
-                    <div><span>✓</span><span>Commission Splits Ledger &amp; 18% GST/TDS Invoices</span></div>
+                    <div><span>✓</span><span>Everything in Pro Closer + 20 Team Members</span></div>
+                    <div><span>✓</span><span>Area-Wise Branch Desks &amp; Lead Routing</span></div>
+                    <div><span>✓</span><span>Your Office Name &amp; RERA Letterhead on PDFs</span></div>
+                    <div><span>✓</span><span>Agent Commission Splits &amp; 18% GST/TDS Bills</span></div>
                   </div>
                 </div>
                 <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Agency Elite (₹3,000/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Agency Elite on WhatsApp →'}</button>
@@ -2908,14 +2941,14 @@ const demoDocuments = [
         <!-- CLOSING CTA BANNER & FOOTER -->
         <div class="home-container">
           <div class="home-footer-cta">
-            <div style="font-size:11.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px;">Ready to Enter Your Cockpit</div>
-            <h2 style="font-size:clamp(24px,3.2vw,34px);font-weight:800;letter-spacing:-0.03em;margin:0 0 12px;">Passwordless Partner Access.</h2>
-            <p style="font-size:14.5px;color:#cbd5e1;max-width:520px;margin:0 auto 24px;line-height:1.6;">Sign in with your pre-approved partner email to unlock your agency workspace, legal templates, and live deal pipeline.</p>
+            <div style="font-size:11.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px;">Ready to Organize Your Brokerage</div>
+            <h2 style="font-size:clamp(24px,3.2vw,34px);font-weight:800;letter-spacing:-0.03em;margin:0 0 12px;">Quick OTP Login. No Password to Remember.</h2>
+            <p style="font-size:14.5px;color:#cbd5e1;max-width:520px;margin:0 auto 24px;line-height:1.6;">Sign in with your approved office email to open your buyers, properties, site visits, and agreements in seconds.</p>
             <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
               <button type="button" class="home-btn-primary large" id="home-bottom-otp-btn" style="background:#ffffff;color:#0f172a;border-color:#ffffff;">
                 ${isLoggedIn ? 'Return to Dashboard →' : 'Continue to Partner Login →'}
               </button>
-              ${!isLoggedIn ? `<a href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I want to activate a ReBrokerAI license for my brokerage.')}" target="_blank" rel="noopener" class="home-btn-ghost large" style="color:#ffffff;border-color:rgba(255,255,255,0.28);background:rgba(255,255,255,0.06);text-decoration:none;">Request Access on WhatsApp</a>` : ''}
+              ${!isLoggedIn ? `<a href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I want to activate a ReBrokerAI plan for my property office.')}" target="_blank" rel="noopener" class="home-btn-ghost large" style="color:#ffffff;border-color:rgba(255,255,255,0.28);background:rgba(255,255,255,0.06);text-decoration:none;">Message on WhatsApp</a>` : ''}
             </div>
           </div>
 
@@ -2923,7 +2956,7 @@ const demoDocuments = [
             <div style="display:flex;align-items:center;gap:8px;">
               <strong style="color:#0f172a;">ReBrokerAI</strong>
               <span>·</span>
-              <span>Institutional Real Estate CRM &amp; Deal OS</span>
+              <span>Simple Real Estate CRM for Property Brokers</span>
             </div>
             <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
               <button type="button" class="home-nav-link" id="home-footer-login-btn" style="font-size:12.5px;">Partner OTP Login</button>
@@ -2987,15 +3020,21 @@ const demoDocuments = [
     });
 
     const previewTabs = document.querySelectorAll('#home-preview-tabs .home-preview-tab');
+    const previewRailItems = document.querySelectorAll('.home-crm-rail .home-crm-rail-item');
     const previewBody = document.querySelector('#home-showcase-body');
+    const selectPreviewSlide = (key) => {
+      if (!key) return;
+      previewTabs.forEach(t => t.classList.toggle('active', t.getAttribute('data-preview-key') === key));
+      previewRailItems.forEach(r => r.classList.toggle('active', r.getAttribute('data-preview-key') === key));
+      if (previewBody) {
+        previewBody.innerHTML = renderPreviewSlide(key);
+      }
+    };
     previewTabs.forEach(tab => {
-      tab.onclick = () => {
-        previewTabs.forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        if (previewBody) {
-          previewBody.innerHTML = renderPreviewSlide(tab.getAttribute('data-preview-key'));
-        }
-      };
+      tab.onclick = () => selectPreviewSlide(tab.getAttribute('data-preview-key'));
+    });
+    previewRailItems.forEach(item => {
+      item.onclick = () => selectPreviewSlide(item.getAttribute('data-preview-key'));
     });
   }
 
