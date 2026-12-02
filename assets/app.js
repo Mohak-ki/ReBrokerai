@@ -2759,12 +2759,7 @@ const demoDocuments = [
             </nav>
 
             <div class="home-nav-actions">
-              ${isLoggedIn ? `
-                <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
-              ` : `
-                <button type="button" class="home-btn-ghost" id="home-nav-otp-btn">OTP Login →</button>
-                <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
-              `}
+              <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
             </div>
           </header>
         </div>
