@@ -1,11 +1,11 @@
-const CACHE_NAME = 'brokerai-v198';
+const CACHE_NAME = 'brokerai-v199';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=198',
+  './config.js?v=199',
   './manifest.json',
-  './assets/styles.css?v=198',
-  './assets/app.js?v=198',
+  './assets/styles.css?v=199',
+  './assets/app.js?v=199',
   './assets/icon-192.svg',
   './assets/thane-residences.jpg'
 ];
@@ -30,21 +30,29 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
-// Network-first strategy for instant live updates
+// Network-first strategy bypassing 10-minute CDN/disk max-age for HTML/JS/CSS updates
 self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const reqUrl = new URL(req.url);
+  const isSameOrigin = reqUrl.origin === self.location.origin;
+  const fetchReq = isSameOrigin
+    ? new Request(req, { cache: 'no-cache' })
+    : req;
+
   event.respondWith(
-    fetch(event.request)
+    fetch(fetchReq)
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200) {
+        if (networkResponse && networkResponse.status === 200 && isSameOrigin) {
           const responseToCache = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, responseToCache));
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, responseToCache));
         }
         return networkResponse;
       })
       .catch(() => {
-        return caches.match(event.request).then((cached) => {
+        return caches.match(req).then((cached) => {
           if (cached) return cached;
-          if (event.request.headers.get('accept')?.includes('text/html')) {
+          if (req.headers.get('accept')?.includes('text/html')) {
             return caches.match('./index.html') || caches.match('index.html');
           }
         });
