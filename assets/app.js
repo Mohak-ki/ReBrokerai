@@ -2792,7 +2792,6 @@ const demoDocuments = [
                       <button type="button" class="home-btn-primary large" id="home-hero-dash-btn">Continue to Workspace →</button>
                     ` : `
                       <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a demo / 7-day free trial for my real estate office.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get 7-Day Free Trial →</a>
-                      <button type="button" class="home-btn-ghost large" id="home-hero-otp-btn">Partner Sign In</button>
                     `}
                     <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">See All Features ↓</button>
                   </div>
@@ -3053,7 +3052,7 @@ const demoDocuments = [
             <p class="home-footer-cta-sub">Sign in with your approved office email to open your buyers, properties, site visits, and agreements in seconds.</p>
             <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
               <button type="button" class="home-btn-primary large" id="home-bottom-otp-btn" style="background:#ffffff;color:#0f172a;border-color:#ffffff;">
-                ${isLoggedIn ? 'Return to Dashboard →' : 'Continue to Partner Login →'}
+                ${isLoggedIn ? 'Return to Dashboard →' : 'Open Workspace →'}
               </button>
               ${!isLoggedIn ? `<a href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I want to activate a ReBrokerAI plan for my property office.')}" target="_blank" rel="noopener" class="home-btn-ghost large" style="color:#ffffff;border-color:rgba(255,255,255,0.28);background:rgba(255,255,255,0.06);text-decoration:none;">Message on WhatsApp</a>` : ''}
             </div>
@@ -3066,7 +3065,7 @@ const demoDocuments = [
               <span>Simple Real Estate CRM for Property Brokers</span>
             </div>
             <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
-              <button type="button" class="home-nav-link" id="home-footer-login-btn" style="font-size:12.5px;">Partner OTP Login</button>
+              <button type="button" class="home-nav-link" id="home-footer-login-btn" style="font-size:12.5px;">Open Workspace →</button>
             </div>
           </footer>
         </div>
