@@ -2963,9 +2963,9 @@ const demoDocuments = [
         <!-- CLOSING CTA BANNER & FOOTER -->
         <div class="home-container">
           <div class="home-footer-cta">
-            <div style="font-size:11.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px;">Ready to Organize Your Brokerage</div>
-            <h2 style="font-size:clamp(24px,3.2vw,34px);font-weight:800;letter-spacing:-0.03em;margin:0 0 12px;">Quick OTP Login. No Password to Remember.</h2>
-            <p style="font-size:14.5px;color:#cbd5e1;max-width:520px;margin:0 auto 24px;line-height:1.6;">Sign in with your approved office email to open your buyers, properties, site visits, and agreements in seconds.</p>
+            <div class="home-footer-cta-eyebrow">Ready to Organize Your Brokerage</div>
+            <h2 class="home-footer-cta-title">Quick OTP Login. No Password to Remember.</h2>
+            <p class="home-footer-cta-sub">Sign in with your approved office email to open your buyers, properties, site visits, and agreements in seconds.</p>
             <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
               <button type="button" class="home-btn-primary large" id="home-bottom-otp-btn" style="background:#ffffff;color:#0f172a;border-color:#ffffff;">
                 ${isLoggedIn ? 'Return to Dashboard →' : 'Continue to Partner Login →'}

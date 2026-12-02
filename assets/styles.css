@@ -8840,15 +8840,15 @@ html, body {
   line-height: 1.5 !important;
 }
 
-/* Card & Section Headings */
-h1, h2, h3, h4 {
+/* Card & Section Headings (exclude .home-shell landing headings) */
+h1:not([class*="home-"]), h2:not([class*="home-"]), h3:not([class*="home-"]), h4:not([class*="home-"]) {
   font-family: var(--apple-font-stack) !important;
   color: #0f172a !important;
   letter-spacing: -0.018em !important;
 }
 
-h2 { font-size: 20px !important; font-weight: 800 !important; }
-h3 { font-size: 16.5px !important; font-weight: 750 !important; }
+h2:not([class*="home-"]) { font-size: 20px !important; font-weight: 800 !important; }
+h3:not([class*="home-"]) { font-size: 16.5px !important; font-weight: 750 !important; }
 
 /* Readable Buttons */
 .button, .btn {
@@ -10074,10 +10074,10 @@ body {
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(ellipse 72% 48% at 50% -4%, rgba(45, 138, 102, 0.22), transparent 64%),
-    radial-gradient(ellipse 46% 36% at 84% 18%, rgba(206, 172, 114, 0.12), transparent 62%),
-    radial-gradient(ellipse 42% 34% at 14% 22%, rgba(71, 125, 168, 0.11), transparent 60%),
-    linear-gradient(to bottom, #0b110f 0%, #0b110f 73%, #f5f3ee 73%, #f5f3ee 100%);
+    radial-gradient(ellipse 920px 440px at 50% 40px, rgba(45, 138, 102, 0.24), transparent 68%),
+    radial-gradient(ellipse 560px 340px at 84% 140px, rgba(206, 172, 114, 0.12), transparent 65%),
+    radial-gradient(ellipse 500px 320px at 14% 180px, rgba(71, 125, 168, 0.11), transparent 62%),
+    linear-gradient(to bottom, #0b110f 0%, #0b110f 620px, #f5f3ee 620px, #f5f3ee 100%);
 }
 
 /* Masked fine architectural grid over the dark hero portion */
@@ -10087,7 +10087,7 @@ body {
   top: 0;
   left: 0;
   right: 0;
-  height: 74%;
+  height: 620px;
   background-image:
     linear-gradient(to right, rgba(255, 255, 255, 0.036) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(255, 255, 255, 0.036) 1px, transparent 1px);
@@ -10101,7 +10101,7 @@ body {
 .home-hero-skyline {
   position: absolute;
   left: 50%;
-  top: 260px;
+  top: 250px;
   transform: translateX(-50%);
   width: min(1340px, 112vw);
   height: 220px;
@@ -10123,12 +10123,12 @@ body {
   gap: 8px;
   padding: 6px 15px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.065);
   backdrop-filter: blur(10px);
   font-size: 12px;
   font-weight: 600;
-  color: #d6e1dc;
+  color: #e2ebe6;
   margin-bottom: 24px;
   letter-spacing: -0.005em;
   animation: homeFadeUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
@@ -10139,7 +10139,7 @@ body {
   height: 6.5px;
   border-radius: 50%;
   background: var(--h-accent-sage);
-  box-shadow: 0 0 0 3px rgba(125, 211, 174, 0.2);
+  box-shadow: 0 0 0 3px rgba(125, 211, 174, 0.22);
 }
 
 .home-hero-title {
@@ -10147,7 +10147,7 @@ body {
   font-weight: 700;
   line-height: 1.07;
   letter-spacing: -0.04em;
-  color: #f8faf9;
+  color: #ffffff;
   max-width: 840px;
   margin: 0 auto 20px;
   animation: homeFadeUp 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
@@ -10167,7 +10167,7 @@ body {
 .home-hero-sub {
   font-size: clamp(15px, 1.75vw, 17px);
   line-height: 1.66;
-  color: #a6b4ad;
+  color: #c4d0ca;
   max-width: 630px;
   margin: 0 auto 30px;
   font-weight: 400;
@@ -10194,7 +10194,7 @@ body {
   margin-bottom: 42px;
   font-size: 12px;
   font-weight: 500;
-  color: rgba(214, 225, 220, 0.56);
+  color: rgba(235, 243, 239, 0.72);
   animation: homeFadeUp 0.62s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
 }
 
@@ -10921,7 +10921,7 @@ body {
 /* Bottom Obsidian CTA & Footer */
 .home-footer-cta {
   background:
-    radial-gradient(ellipse 65% 75% at 50% 0%, rgba(125, 211, 174, 0.13), transparent 70%),
+    radial-gradient(ellipse 65% 75% at 50% 0%, rgba(125, 211, 174, 0.14), transparent 70%),
     linear-gradient(150deg, #0b110f 0%, #142820 100%);
   color: #ffffff;
   border-radius: 24px;
@@ -10930,6 +10930,33 @@ body {
   margin-bottom: 48px;
   border: 1px solid rgba(255, 255, 255, 0.09);
   box-shadow: 0 28px 60px -18px rgba(11, 17, 15, 0.28);
+}
+
+.home-footer-cta-title {
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: clamp(26px, 3.3vw, 36px);
+  font-weight: 700;
+  letter-spacing: -0.032em;
+  line-height: 1.15;
+  color: #ffffff;
+  margin: 0 0 12px;
+}
+
+.home-footer-cta-eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: #8be0bc;
+  margin-bottom: 10px;
+}
+
+.home-footer-cta-sub {
+  font-size: 14.5px;
+  color: #cdd8d2;
+  max-width: 520px;
+  margin: 0 auto 26px;
+  line-height: 1.62;
 }
 
 .home-footer {
@@ -11008,8 +11035,11 @@ body {
   .home-hero {
     padding: 46px 0 32px;
     background:
-      radial-gradient(ellipse 90% 45% at 50% 0%, rgba(45, 138, 102, 0.22), transparent 65%),
-      linear-gradient(to bottom, #0b110f 0%, #0b110f 68%, #f5f3ee 68%, #f5f3ee 100%);
+      radial-gradient(ellipse 90% 340px at 50% 0%, rgba(45, 138, 102, 0.22), transparent 68%),
+      linear-gradient(to bottom, #0b110f 0%, #0b110f 560px, #f5f3ee 560px, #f5f3ee 100%);
+  }
+  .home-hero::before {
+    height: 560px;
   }
   .home-modules-grid,
   .home-plans-grid,
