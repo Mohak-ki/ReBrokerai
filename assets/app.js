@@ -745,81 +745,85 @@ const demoDocuments = [
   ];
 
   
-  function getStoredLeads() {
+  function getStoredCollection(keys, demoFallback) {
     try {
-      const saved = localStorage.getItem('brokerai.leads');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
+      const keyList = Array.isArray(keys) ? keys : [keys];
+      for (const k of keyList) {
+        const saved = localStorage.getItem(k);
+        if (saved !== null) {
+          const p = JSON.parse(saved);
+          if (Array.isArray(p)) return p;
+        }
       }
     } catch {}
-    return typeof demoLeads !== 'undefined' ? JSON.parse(JSON.stringify(demoLeads)) : [];
+    try {
+      if (localStorage.getItem('brokerai.cleanStart') === 'true') return [];
+    } catch {}
+    return Array.isArray(demoFallback) ? JSON.parse(JSON.stringify(demoFallback)) : [];
+  }
+
+  function clearWorkspaceToEmpty() {
+    const emptyArr = JSON.stringify([]);
+    ['brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
+     'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
+     'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'].forEach(k => {
+      try { localStorage.setItem(k, emptyArr); } catch {}
+    });
+    try {
+      localStorage.setItem('brokerai.cleanStart', 'true');
+      localStorage.setItem('brokerai.sampleDismissed', 'true');
+    } catch {}
+    state.leads = [];
+    state.properties = [];
+    state.documents = [];
+    state.visits = [];
+    state.deals = [];
+    state.commissions = [];
+    state.followUps = [];
+  }
+
+  function restoreSampleWorkspaceData() {
+    ['brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
+     'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
+     'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster',
+     'brokerai.cleanStart', 'brokerai.sampleDismissed'].forEach(k => {
+      try { localStorage.removeItem(k); } catch {}
+    });
+    state.leads = getStoredLeads();
+    state.properties = getStoredProperties();
+    state.documents = getStoredDocuments();
+    state.visits = getStoredVisits();
+    state.deals = getStoredDeals();
+    state.commissions = getStoredCommissions();
+    state.followUps = getStoredFollowUps();
+  }
+
+  function getStoredLeads() {
+    return getStoredCollection('brokerai.leads', typeof demoLeads !== 'undefined' ? demoLeads : []);
   }
 
   function getStoredProperties() {
-    try {
-      const saved = localStorage.getItem('brokerai.properties');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoProperties !== 'undefined' ? JSON.parse(JSON.stringify(demoProperties)) : [];
+    return getStoredCollection('brokerai.properties', typeof demoProperties !== 'undefined' ? demoProperties : []);
   }
 
   function getStoredDocuments() {
-    try {
-      const saved = localStorage.getItem('brokerai.documents');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoDocuments !== 'undefined' ? JSON.parse(JSON.stringify(demoDocuments)) : [];
+    return getStoredCollection('brokerai.documents', typeof demoDocuments !== 'undefined' ? demoDocuments : []);
   }
 
   function getStoredVisits() {
-    try {
-      const saved = localStorage.getItem('brokerai.visits') || localStorage.getItem('brokerai.siteVisits');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoVisits !== 'undefined' ? JSON.parse(JSON.stringify(demoVisits)) : [];
+    return getStoredCollection(['brokerai.visits', 'brokerai.siteVisits'], typeof demoVisits !== 'undefined' ? demoVisits : []);
   }
 
   function getStoredDeals() {
-    try {
-      const saved = localStorage.getItem('brokerai.deals');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoDeals !== 'undefined' ? JSON.parse(JSON.stringify(demoDeals)) : [];
+    return getStoredCollection('brokerai.deals', typeof demoDeals !== 'undefined' ? demoDeals : []);
   }
 
   function getStoredCommissions() {
-    try {
-      const saved = localStorage.getItem('brokerai.commissions');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoCommissions !== 'undefined' ? JSON.parse(JSON.stringify(demoCommissions)) : [];
+    return getStoredCollection('brokerai.commissions', typeof demoCommissions !== 'undefined' ? demoCommissions : []);
   }
 
   function getStoredFollowUps() {
-    try {
-      const saved = localStorage.getItem('brokerai.followups') || localStorage.getItem('brokerai.followUps');
-      if (saved) {
-        const p = JSON.parse(saved);
-        if (Array.isArray(p) && p.length) return p;
-      }
-    } catch {}
-    return typeof demoFollowUps !== 'undefined' ? JSON.parse(JSON.stringify(demoFollowUps)) : [];
+    return getStoredCollection(['brokerai.followups', 'brokerai.followUps'], typeof demoFollowUps !== 'undefined' ? demoFollowUps : []);
   }
 
 
@@ -2812,7 +2816,7 @@ const demoDocuments = [
               ${isLoggedIn ? `
                 <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
               ` : `
-                <button type="button" class="home-btn-ghost" id="home-nav-signin-btn">Sign In</button>
+                <button type="button" class="home-btn-ghost" id="home-nav-signin-btn">Partner Sign In</button>
                 <button type="button" class="home-btn-primary" id="home-nav-otp-btn">OTP Login →</button>
               `}
             </div>
@@ -2832,16 +2836,17 @@ const demoDocuments = [
             </h1>
 
             <p class="home-hero-sub">
-              One minimalist operating system to manage Residential &amp; Commercial buyer leads, verified inventory, AI matchmaking, site visits, minimal legal PDFs with signatures, and commission splits—secured via mobile OTP.
+              One minimalist operating system to manage Residential &amp; Commercial buyer leads, verified inventory, AI matchmaking, site visits, minimal legal PDFs with signatures, and commission splits—with private invite-only partner access.
             </p>
 
             <div class="home-hero-cta">
               ${isLoggedIn ? `
                 <button type="button" class="home-btn-primary large" id="home-hero-dash-btn">Continue to Workspace →</button>
               ` : `
-                <button type="button" class="home-btn-primary large" id="home-hero-otp-btn">Sign In via Mobile OTP →</button>
+                <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a quick demo / partner license trial for my brokerage.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get Started / 7-Day Trial →</a>
+                <button type="button" class="home-btn-ghost large" id="home-hero-otp-btn">Partner Sign In</button>
               `}
-              <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">Explore CRM Architecture ↓</button>
+              <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">Explore Modules ↓</button>
             </div>
 
             <!-- INTERACTIVE CRM ARCHITECTURE PREVIEW -->
@@ -2881,8 +2886,8 @@ const demoDocuments = [
               </div>
               <div class="home-pillar-item">
                 <div class="home-pillar-num">03 · VERIFIED ACCESS</div>
-                <h2 class="home-pillar-title">OTP-Locked Agency Cockpit</h2>
-                <p class="home-pillar-text">Every client signs in exclusively via 6-digit OTP to unlock their personalized agency name, owner profile, and assigned tier.</p>
+                <h2 class="home-pillar-title">Invite-Only Agency Cockpit</h2>
+                <p class="home-pillar-text">Every licensed partner signs in securely via private email verification to unlock their agency name, owner profile, and assigned tier.</p>
               </div>
             </div>
           </div>
@@ -2923,7 +2928,7 @@ const demoDocuments = [
             <div class="home-workflow-box">
               <div class="home-section-label">Operational Flow</div>
               <h2 class="home-section-title" style="margin-bottom:6px;">From raw WhatsApp inquiry to signed closure.</h2>
-              <p class="home-section-sub">How an inquiry moves through BrokerAI without friction.</p>
+              <p class="home-section-sub">How an inquiry moves through ReBrokerAI without friction.</p>
 
               <div class="home-workflow-grid">
                 <div class="home-step active">
@@ -2957,7 +2962,7 @@ const demoDocuments = [
             <div class="home-section-head">
               <div class="home-section-label">Workspace Tiers</div>
               <h2 class="home-section-title">Built for solo brokers and multi-branch firms.</h2>
-              <p class="home-section-sub">Access your provisioned package directly via mobile OTP verification.</p>
+              <p class="home-section-sub">Request instant activation on WhatsApp, or sign in with your invited partner email.</p>
             </div>
 
             <div class="home-plans-grid">
@@ -2975,7 +2980,7 @@ const demoDocuments = [
                     <div><span>✓</span><span>1-Click WhatsApp Pitch Generator</span></div>
                   </div>
                 </div>
-                <button type="button" class="home-btn-ghost home-plan-cta" style="width:100%;justify-content:center;">Access with OTP →</button>
+                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Starter Solo (₹600/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Starter on WhatsApp →'}</button>
               </div>
 
               <div class="home-plan-card featured">
@@ -2993,7 +2998,7 @@ const demoDocuments = [
                     <div><span>✓</span><span>Token Receipts &amp; Client Presentation Mode</span></div>
                   </div>
                 </div>
-                <button type="button" class="home-btn-primary home-plan-cta" style="width:100%;justify-content:center;">Sign In for Pro Closer →</button>
+                <button type="button" class="home-btn-primary home-plan-cta" data-plan-name="Pro Closer (₹1,200/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Get Pro Closer on WhatsApp →'}</button>
               </div>
 
               <div class="home-plan-card">
@@ -3010,7 +3015,7 @@ const demoDocuments = [
                     <div><span>✓</span><span>Commission Splits Ledger &amp; 18% GST/TDS Invoices</span></div>
                   </div>
                 </div>
-                <button type="button" class="home-btn-ghost home-plan-cta" style="width:100%;justify-content:center;">Access with OTP →</button>
+                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Agency Elite (₹3,000/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Agency Elite on WhatsApp →'}</button>
               </div>
             </div>
           </div>
@@ -3020,11 +3025,14 @@ const demoDocuments = [
         <div class="home-container">
           <div class="home-footer-cta">
             <div style="font-size:11.5px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px;">Ready to Enter Your Cockpit</div>
-            <h2 style="font-size:clamp(24px,3.2vw,34px);font-weight:800;letter-spacing:-0.03em;margin:0 0 12px;">Passwordless Mobile OTP Access.</h2>
-            <p style="font-size:14.5px;color:#cbd5e1;max-width:520px;margin:0 auto 24px;line-height:1.6;">Verify your 10-digit mobile number to unlock your agency workspace, legal templates, and live deal pipeline.</p>
-            <button type="button" class="home-btn-primary large" id="home-bottom-otp-btn" style="background:#ffffff;color:#0f172a;border-color:#ffffff;">
-              ${isLoggedIn ? 'Return to Dashboard →' : 'Continue to OTP Login →'}
-            </button>
+            <h2 style="font-size:clamp(24px,3.2vw,34px);font-weight:800;letter-spacing:-0.03em;margin:0 0 12px;">Passwordless Partner Access.</h2>
+            <p style="font-size:14.5px;color:#cbd5e1;max-width:520px;margin:0 auto 24px;line-height:1.6;">Sign in with your pre-approved partner email to unlock your agency workspace, legal templates, and live deal pipeline.</p>
+            <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap;">
+              <button type="button" class="home-btn-primary large" id="home-bottom-otp-btn" style="background:#ffffff;color:#0f172a;border-color:#ffffff;">
+                ${isLoggedIn ? 'Return to Dashboard →' : 'Continue to Partner Login →'}
+              </button>
+              ${!isLoggedIn ? `<a href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I want to activate a ReBrokerAI license for my brokerage.')}" target="_blank" rel="noopener" class="home-btn-ghost large" style="color:#ffffff;border-color:rgba(255,255,255,0.28);background:rgba(255,255,255,0.06);text-decoration:none;">Request Access on WhatsApp</a>` : ''}
+            </div>
           </div>
 
           <footer class="home-footer">
@@ -3062,7 +3070,17 @@ const demoDocuments = [
     });
 
     document.querySelectorAll('.home-plan-cta').forEach(btn => {
-      btn.onclick = goToOtpLogin;
+      btn.onclick = () => {
+        if (isLoggedIn) {
+          state.page = 'pricing';
+          window.location.hash = '#/pricing';
+          render();
+          return;
+        }
+        const planName = btn.getAttribute('data-plan-name') || 'ReBrokerAI Partner Plan';
+        const msg = encodeURIComponent(`Hi! I would like to activate the *ReBrokerAI ${planName}* package for my brokerage. Please share onboarding & UPI details.`);
+        window.open(`https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${msg}`, '_blank');
+      };
     });
 
     const exploreBtn = document.querySelector('#home-hero-explore-btn');
@@ -3999,37 +4017,51 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
 
   // --- EXECUTIVE DASHBOARD ---
   function dashboard() {
-    const userName = (state.user?.fullName || 'Mohak').split(' ')[0];
+    const userName = (state.user?.fullName || 'Partner').split(' ')[0];
+    const agencyTitle = state.agencySettings?.agencyName || state.user?.agencyName || 'ReBrokerAI';
+    const hr = new Date().getHours();
+    const greetingPrefix = hr < 12 ? 'Good morning' : (hr < 17 ? 'Good afternoon' : 'Good evening');
+
     const leadsList = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const propsList = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
     const visitsList = (state.visits && state.visits.length) ? state.visits : getStoredVisits();
     const dealsList = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
     const followUpsList = (state.followUps && state.followUps.length) ? state.followUps : getStoredFollowUps();
 
-    const topOpportunities = (leadsList && leadsList.length) ? leadsList.slice(0, 3) : demoLeads.slice(0, 3);
-    const displayTasks = (followUpsList && followUpsList.length)
-      ? followUpsList.slice(0, 4)
-      : [
-          { id: 't1', title: 'Follow up with Rohit Sharma regarding site visit', dueAt: new Date().toISOString(), type: 'CALL', status: 'PENDING' },
-          { id: 't2', title: 'Send agreement draft for Lodha Amara deal', dueAt: new Date().toISOString(), type: 'LEGAL', status: 'PENDING' },
-          { id: 't3', title: 'Schedule photoshoot for Bandra Penthouse', dueAt: new Date(Date.now() + 86400000).toISOString(), type: 'PROPERTY', status: 'PENDING' },
-          { id: 't4', title: 'Confirm token payment receipt with Neha', dueAt: new Date().toISOString(), type: 'FINANCE', status: 'COMPLETED' }
-        ];
+    const isCleanMode = typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.cleanStart') === 'true';
+    const hasUntouchedSampleBanner = !isCleanMode && typeof localStorage !== 'undefined' && !localStorage.getItem('brokerai.leads') && localStorage.getItem('brokerai.sampleDismissed') !== 'true';
 
-    const totalLeads = leadsList.length || 24;
-    const activeClients = 18;
-    const propsListed = propsList.length || 12;
-    const dealsInPipeline = dealsList.length || 5;
+    const topOpportunities = (leadsList && leadsList.length) ? leadsList.slice(0, 3) : [];
+    const displayTasks = (followUpsList && followUpsList.length) ? followUpsList.slice(0, 4) : [];
+
+    const totalLeads = leadsList.length;
+    const hotLeadsCount = leadsList.filter(l => (l.temperature || l.stage || '').toUpperCase() === 'HOT').length;
+    const propsListed = propsList.length;
+    const availPropsCount = propsList.filter(p => !p.status || p.status === 'AVAILABLE' || p.status === 'Active').length;
+    const visitsCount = visitsList.length;
+    const dealsInPipeline = dealsList.length;
+    const totalPipelineInr = dealsList.reduce((sum, d) => sum + (Number(d.dealValue || d.agreedValue || d.price || d.budget) || 0), 0);
+    const pipelineValueLabel = totalPipelineInr >= 10000000
+      ? `₹${(totalPipelineInr / 10000000).toFixed(2)} Cr pipeline value`
+      : totalPipelineInr >= 100000
+        ? `₹${(totalPipelineInr / 100000).toFixed(1)} L pipeline value`
+        : (dealsInPipeline ? `${dealsInPipeline} active negotiations` : 'Add a deal to track value');
 
     app.innerHTML = layout(`
       <!-- GREETING HEADER -->
-      <div style="margin-bottom:16px;">
-        <h1 style="font-size:24px;font-weight:800;letter-spacing:-0.025em;color:#0f172a;margin:0 0 4px;">Good morning, ${esc(userName)}</h1>
-        <p style="font-size:13.5px;color:#64748b;margin:0;">Here's what's happening with your properties today.</p>
+      <div style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:10px;">
+        <div>
+          <h1 style="font-size:24px;font-weight:800;letter-spacing:-0.025em;color:#0f172a;margin:0 0 4px;">${greetingPrefix}, ${esc(userName)}</h1>
+          <p style="font-size:13.5px;color:#64748b;margin:0;">Live workspace snapshot for <strong style="color:#334155;">${esc(agencyTitle)}</strong>.</p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="button secondary" id="dash-header-add-lead" style="padding:7px 12px;font-size:12px;font-weight:700;">+ Add Lead</button>
+          <button class="button primary" id="dash-header-add-prop" style="padding:7px 12px;font-size:12px;font-weight:700;background:#0f172a;border-color:#0f172a;">+ Add Property</button>
+        </div>
       </div>
 
       <!-- ACTIVE PLAN STATUS RIBBON -->
-      <div class="apple-card" style="margin-bottom:20px;padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
+      <div class="apple-card" style="margin-bottom:${hasUntouchedSampleBanner ? '12px' : '20px'};padding:12px 16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;">
         <div style="display:flex;align-items:center;gap:12px;">
           <div style="width:36px;height:36px;border-radius:10px;background:${getPlanCapabilities().color}15;color:${getPlanCapabilities().color};display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:800;">
             ${getPlanCapabilities().planId === 'agency' ? '💎' : (getPlanCapabilities().planId === 'pro' ? '⚡' : '📍')}
@@ -4041,14 +4073,24 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <span style="font-size:11.5px;font-weight:600;color:#64748b;">(₹${getPlanCapabilities().priceMonthly}/mo)</span>
             </div>
             <div style="font-size:12px;color:#64748b;margin-top:2px;">
-              ${getPlanCapabilities().planId === 'starter' ? '📍 1 Local Micro-Market (Thane West) · 1 Seat · 50 Listings & 75 Leads Quota' : (getPlanCapabilities().planId === 'pro' ? '🌐 All Suburbs & Metros · 3 Seats · Unlimited Leads & Stock · AI Matchmaking Active' : '🏢 Multi-Branch Territory Desks · 20 Seats · MahaRERA White-Label Letterhead · 18% GST Invoicing')}
+              ${getPlanCapabilities().planId === 'starter' ? '📍 1 Local Micro-Market · 1 Seat · 50 Listings & 75 Leads Quota' : (getPlanCapabilities().planId === 'pro' ? '🌐 All Suburbs & Metros · 3 Seats · Unlimited Leads & Stock · AI Matchmaking Active' : '🏢 Multi-Branch Territory Desks · 20 Seats · MahaRERA White-Label Letterhead · 18% GST Invoicing')}
             </div>
           </div>
         </div>
         <button class="button secondary" id="dashboard-plan-sim-btn" style="padding:6px 14px;font-size:12px;font-weight:700;border-radius:8px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-          <span>⇄</span> Switch / Simulate Plan
+          <span>⚡</span> Plan &amp; Quota Details
         </button>
       </div>
+
+      ${hasUntouchedSampleBanner ? `
+        <div style="margin-bottom:20px;padding:10px 14px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:12.5px;color:#78350f;">
+          <div><strong>✨ Sample Preview Data Active:</strong> Exploring with pre-loaded listings &amp; buyer leads. Clear samples anytime when adding your own agency records.</div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="button secondary" id="dash-clear-samples-btn" style="padding:5px 11px;font-size:11.5px;font-weight:750;background:#ffffff;">Clear Samples &amp; Start Clean</button>
+            <button type="button" id="dash-keep-samples-btn" style="background:none;border:none;color:#92400e;font-size:11.5px;font-weight:700;cursor:pointer;padding:4px 6px;">Keep Preview</button>
+          </div>
+        </div>
+      ` : ''}
 
       <!-- 4 TOP KPI CARDS -->
       <div class="apple-kpi-grid">
@@ -4059,18 +4101,18 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
           </div>
           <div>
             <div class="apple-kpi-val">${totalLeads}</div>
-            <div class="apple-kpi-trend up">↗ +12% from last month</div>
+            <div class="apple-kpi-trend ${hotLeadsCount ? 'up' : 'neutral'}">${hotLeadsCount ? `🔥 ${hotLeadsCount} hot active inquiries` : 'Ready for new buyer leads'}</div>
           </div>
         </div>
 
         <div class="apple-kpi-card">
           <div class="apple-kpi-top">
-            <span class="apple-kpi-label">ACTIVE CLIENTS</span>
-            <div class="apple-kpi-icon purple">${svgIcon('team', 16)}</div>
+            <span class="apple-kpi-label">SITE VISITS</span>
+            <div class="apple-kpi-icon purple">${svgIcon('visits', 16)}</div>
           </div>
           <div>
-            <div class="apple-kpi-val">${activeClients}</div>
-            <div class="apple-kpi-trend up">↗ +8% from last month</div>
+            <div class="apple-kpi-val">${visitsCount}</div>
+            <div class="apple-kpi-trend neutral">${visitsCount ? 'Scheduled on calendar' : 'No visits scheduled yet'}</div>
           </div>
         </div>
 
@@ -4081,7 +4123,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
           </div>
           <div>
             <div class="apple-kpi-val">${propsListed}</div>
-            <div class="apple-kpi-trend up">↗ +4 new this week</div>
+            <div class="apple-kpi-trend ${availPropsCount ? 'up' : 'neutral'}">${availPropsCount ? `${availPropsCount} ready to pitch` : 'Add verified inventory'}</div>
           </div>
         </div>
 
@@ -4092,7 +4134,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
           </div>
           <div>
             <div class="apple-kpi-val">${dealsInPipeline}</div>
-            <div class="apple-kpi-trend neutral">₹3.2 Cr pipeline value</div>
+            <div class="apple-kpi-trend neutral">${pipelineValueLabel}</div>
           </div>
         </div>
       </div>
@@ -4108,12 +4150,13 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <button class="apple-card-link" onclick="location.hash='#/leads';">View all</button>
             </div>
             <div class="deal-opp-list">
-              ${topOpportunities.map((ld, idx) => {
-                const initials = (ld.name || 'CL').split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'CL';
-                const budgetStr = ld.budget ? formatPrice(ld.budget, 'SALE') : '₹1.50 Cr';
-                const stageClass = ld.stage === 'HOT' ? 'hot' : (ld.stage === 'WARM' ? 'warm' : 'active');
-                const stageLabel = ld.stage || 'Hot';
-                const propTitle = ld.preferredProperty || ld.propertyTitle || 'Oberoi Sky City, 3 BHK';
+              ${topOpportunities.length ? topOpportunities.map((ld, idx) => {
+                const initialsStr = (ld.name || 'CL').split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase() || 'CL';
+                const budgetVal = ld.requirement?.budgetMax || ld.budget;
+                const budgetStr = budgetVal ? formatPrice(budgetVal, ld.requirement?.transactionType || 'BUY') : 'On Request';
+                const stageClass = ld.temperature === 'HOT' || ld.stage === 'HOT' ? 'hot' : (ld.temperature === 'WARM' || ld.stage === 'WARM' ? 'warm' : 'active');
+                const stageLabel = ld.stage || ld.temperature || 'ACTIVE';
+                const propTitle = ld.preferredProperty || ld.propertyTitle || (ld.requirement?.preferredLocations?.join(', ')) || 'Buyer Requirement';
                 const avatarColors = [
                   { bg: '#eff6ff', color: '#2563eb' },
                   { bg: '#f3e8ff', color: '#8b5cf6' },
@@ -4123,26 +4166,32 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
                 return `
                   <div class="deal-opp-item">
                     <div class="deal-opp-left">
-                      <div class="deal-opp-avatar" style="background:${c.bg};color:${c.color};">${initials}</div>
+                      <div class="deal-opp-avatar" style="background:${c.bg};color:${c.color};">${initialsStr}</div>
                       <div class="deal-opp-info">
                         <div class="deal-opp-name">
                           ${esc(ld.name)}
-                          <span class="apple-badge ${stageClass}" style="font-size:10.5px;padding:1px 6px;">${stageLabel}</span>
+                          <span class="apple-badge ${stageClass}" style="font-size:10.5px;padding:1px 6px;">${esc(stageLabel)}</span>
                         </div>
                         <div class="deal-opp-prop">${esc(propTitle)}</div>
                       </div>
                     </div>
                     <div class="deal-opp-right">
-                      <span class="deal-opp-match">${ld.matchScore ? `${ld.matchScore}% Match` : '92% Match'}</span>
+                      <span class="deal-opp-match">${ld.matchScore ? `${ld.matchScore}% Match` : 'Active Buyer'}</span>
                       <span class="deal-opp-budget">${budgetStr}</span>
                       <div class="deal-opp-actions">
-                        <button class="btn-apple-call" data-dash-call="${esc(ld.phone || '+919876543210')}" title="Call ${esc(ld.name)}">📞 Call</button>
+                        <button class="btn-apple-call" data-dash-call="${esc(ld.phone || '')}" title="Call ${esc(ld.name)}">📞 Call</button>
                         <button class="btn-apple-chat" data-dash-chat="${ld.id}" title="WhatsApp ${esc(ld.name)}">💬 Chat</button>
                       </div>
                     </div>
                   </div>
                 `;
-              }).join('')}
+              }).join('') : `
+                <div style="padding:24px 16px;text-align:center;color:#64748b;font-size:13px;">
+                  <div style="font-weight:700;color:#0f172a;margin-bottom:4px;">No buyer leads added yet</div>
+                  <p style="margin:0 0 12px;font-size:12.5px;">Add your first buyer inquiry or paste a WhatsApp message to start matching.</p>
+                  <button class="button primary" id="dash-empty-add-lead" style="padding:7px 14px;font-size:12px;">+ Add First Lead</button>
+                </div>
+              `}
             </div>
           </div>
 
@@ -4152,37 +4201,48 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <h2 class="apple-card-title">Recent Activity</h2>
             </div>
             <div class="recent-activity-list">
-              <div class="activity-item">
-                <div class="activity-dot blue">👤</div>
-                <div class="activity-content">
-                  <div class="activity-title">New lead added — ${esc(leadsList[0]?.name || 'Rohit Sharma')} registered interest</div>
-                  <div class="activity-time">Today</div>
+              ${(leadsList.length || propsList.length || dealsList.length) ? `
+                ${leadsList[0] ? `
+                  <div class="activity-item">
+                    <div class="activity-dot blue">👤</div>
+                    <div class="activity-content">
+                      <div class="activity-title">Active buyer lead — ${esc(leadsList[0].name)}</div>
+                      <div class="activity-time">${esc(leadsList[0].stage || leadsList[0].temperature || 'In pipeline')}</div>
+                    </div>
+                  </div>
+                ` : ''}
+                ${propsList[0] ? `
+                  <div class="activity-item">
+                    <div class="activity-dot purple">🏠</div>
+                    <div class="activity-content">
+                      <div class="activity-title">Listed property — ${esc(propsList[0].title || 'Verified Unit')}</div>
+                      <div class="activity-time">${esc(propsList[0].locality || propsList[0].city || 'Available')}</div>
+                    </div>
+                  </div>
+                ` : ''}
+                ${visitsList[0] ? `
+                  <div class="activity-item">
+                    <div class="activity-dot green">◷</div>
+                    <div class="activity-content">
+                      <div class="activity-title">Scheduled showing — ${esc(visitsList[0].leadName || visitsList[0].propertyTitle || 'Site Visit')}</div>
+                      <div class="activity-time">${visitsList[0].scheduledAt ? formatDateTime(visitsList[0].scheduledAt) : 'Upcoming'}</div>
+                    </div>
+                  </div>
+                ` : ''}
+                ${dealsList[0] ? `
+                  <div class="activity-item">
+                    <div class="activity-dot orange">🧾</div>
+                    <div class="activity-content">
+                      <div class="activity-title">Deal tracked — ${esc(dealsList[0].propertyTitle || dealsList[0].title || 'Active Deal')}</div>
+                      <div class="activity-time">${esc(dealsList[0].stage || 'In progress')}</div>
+                    </div>
+                  </div>
+                ` : ''}
+              ` : `
+                <div style="padding:18px;text-align:center;color:#64748b;font-size:12.5px;">
+                  Clean workspace ready — leads, showings, and deals you add will appear here.
                 </div>
-              </div>
-
-              <div class="activity-item">
-                <div class="activity-dot green">◷</div>
-                <div class="activity-content">
-                  <div class="activity-title">Site visit scheduled — ${esc(leadsList[1]?.name || 'Priya Desai')} for ${esc(propsList[0]?.title || 'Hiranandani Meadows')}</div>
-                  <div class="activity-time">Today 4:00 PM</div>
-                </div>
-              </div>
-
-              <div class="activity-item">
-                <div class="activity-dot orange">🧾</div>
-                <div class="activity-content">
-                  <div class="activity-title">Deal milestone reached — Token Advance confirmed</div>
-                  <div class="activity-time">Yesterday</div>
-                </div>
-              </div>
-
-              <div class="activity-item">
-                <div class="activity-dot purple">🏠</div>
-                <div class="activity-content">
-                  <div class="activity-title">New listing available — ${esc(propsList[0]?.title || '3 BHK Luxury Flat in Vasant Vihar')}</div>
-                  <div class="activity-time">2 days ago</div>
-                </div>
-              </div>
+              `}
             </div>
           </div>
         </div>
@@ -4196,7 +4256,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <button class="apple-card-link" id="dash-add-task-btn">＋ Add Task</button>
             </div>
             <div class="task-checklist" id="dash-tasks-container">
-              ${displayTasks.map(t => {
+              ${displayTasks.length ? displayTasks.map(t => {
                 const isDone = t.status === 'COMPLETED' || t.completed;
                 const typeClass = (t.type || 'CALL').toLowerCase();
                 const typeLabel = (t.type || 'CALL');
@@ -4212,7 +4272,11 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
                     <span class="task-tag ${typeClass}">${typeLabel}</span>
                   </div>
                 `;
-              }).join('')}
+              }).join('') : `
+                <div style="padding:20px 12px;text-align:center;color:#64748b;font-size:12.5px;">
+                  All caught up — add a follow-up reminder whenever you schedule a callback.
+                </div>
+              `}
             </div>
           </div>
 
@@ -4255,6 +4319,29 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     bindShell();
 
     // Wire up Quick Action buttons
+    const hdrLead = document.querySelector('#dash-header-add-lead');
+    if (hdrLead) hdrLead.onclick = () => leadDrawer();
+    const hdrProp = document.querySelector('#dash-header-add-prop');
+    if (hdrProp) hdrProp.onclick = () => propertyDrawer();
+    const emptyAddLead = document.querySelector('#dash-empty-add-lead');
+    if (emptyAddLead) emptyAddLead.onclick = () => leadDrawer();
+
+    const clearSamplesBtn = document.querySelector('#dash-clear-samples-btn');
+    if (clearSamplesBtn) {
+      clearSamplesBtn.onclick = () => {
+        clearWorkspaceToEmpty();
+        showToast('✨ Sample data cleared — your live agency workspace is ready!', 'success');
+        dashboard();
+      };
+    }
+    const keepSamplesBtn = document.querySelector('#dash-keep-samples-btn');
+    if (keepSamplesBtn) {
+      keepSamplesBtn.onclick = () => {
+        try { localStorage.setItem('brokerai.sampleDismissed', 'true'); } catch {}
+        dashboard();
+      };
+    }
+
     const qaLead = document.querySelector('#qa-add-lead');
     if (qaLead) qaLead.onclick = () => leadDrawer();
 
@@ -13265,7 +13352,7 @@ Password: *${pass}*
             <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:12px;background:#f8fafc;padding:16px;border-radius:12px;border:1px solid #e2e8f0;margin-bottom:16px;">
               <div>
                 <div style="font-size:11.5px;color:#64748b;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Active Device Session</div>
-                <div style="font-size:13.5px;font-weight:800;color:#0f172a;" id="sync-active-device">Aarav Mehta Windows PC 💻 · Chrome</div>
+                <div style="font-size:13.5px;font-weight:800;color:#0f172a;" id="sync-active-device">${esc(state.user?.fullName || 'Partner')} · ${esc(state.agencySettings?.agencyName || state.user?.agencyName || 'ReBrokerAI')}</div>
               </div>
               <div>
                 <div style="font-size:11.5px;color:#64748b;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Cloud Sync Protocol</div>
@@ -13334,17 +13421,20 @@ Password: *${pass}*
             </div>
           </section>
 
-          <!-- SECTION 3: STORAGE & SYSTEM RESET -->
+          <!-- SECTION 3: STORAGE & WORKSPACE RESET -->
           <section class="settings-group-card">
-            <h3 class="settings-group-title">🧹 PWA Storage & Demo Reset</h3>
-            <p class="settings-group-desc">Manage local browser cache or restore default Thane demonstration dataset.</p>
+            <h3 class="settings-group-title">🧹 Workspace Data &amp; App Cache</h3>
+            <p class="settings-group-desc">Clear pre-loaded sample records to start clean with real clients, restore samples anytime, or refresh cached app files—without signing you out.</p>
 
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px;">
+              <button type="button" class="button primary" id="start-clean-workspace-btn" style="background:#0f172a;border-color:#0f172a;font-weight:700;">
+                ✨ Start Clean (Clear Sample Data)
+              </button>
               <button type="button" class="button secondary" id="clear-pwa-cache-btn" style="font-weight:700;">
-                🧹 Clear PWA Cache (v81)
+                🧹 Refresh App Cache
               </button>
               <button type="button" class="button secondary" id="reset-clean-demo-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;font-weight:700;">
-                ↺ Reset to Fresh Demo Data
+                ↺ Reload Sample Dataset
               </button>
             </div>
           </section>
@@ -13537,13 +13627,24 @@ Password: *${pass}*
       };
     }
 
+    const startCleanBtn = document.querySelector('#start-clean-workspace-btn');
+    if (startCleanBtn) {
+      startCleanBtn.onclick = () => {
+        if (confirm('Clear all sample leads, properties, visits, and deals so you can start with an empty live agency workspace? (Your login session & agency branding stay intact.)')) {
+          clearWorkspaceToEmpty();
+          showToast('✨ Sample data cleared — ready for your real brokerage records!', 'success');
+          dashboard();
+        }
+      };
+    }
+
     const resetDemoBtn = document.querySelector('#reset-clean-demo-btn');
     if (resetDemoBtn) {
       resetDemoBtn.onclick = () => {
-        if (confirm('Are you sure you want to reset all agency data to fresh demo state? Any unsaved local edits will be reset.')) {
-          localStorage.clear();
-          showToast('✓ Agency database reset to clean demo dataset! Reloading...', 'success');
-          setTimeout(() => window.location.reload(), 600);
+        if (confirm('Restore default sample dataset for demonstrations? Your login session & agency branding stay intact.')) {
+          restoreSampleWorkspaceData();
+          showToast('✓ Sample demonstration dataset restored!', 'success');
+          dashboard();
         }
       };
     }
@@ -15478,7 +15579,7 @@ Best regards,
       </div>
 
       <!-- 3 MINIMAL PRICING CARDS -->
-      <div class="apple-dash-grid" style="grid-template-columns:repeat(3, 1fr);gap:18px;margin-bottom:24px;">
+      <div class="apple-dash-grid" style="grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:18px;margin-bottom:24px;">
         ${plans.map(p => {
           const discount = tenureMonths === 12 ? 0.20 : (tenureMonths === 6 ? 0.15 : (tenureMonths === 3 ? 0.10 : 0));
           const discountedMonthly = Math.round(p.baseMonthly * (1 - discount));
@@ -15550,11 +15651,7 @@ Best regards,
   ];
 
   function getStoredBranchDesks() {
-    try {
-      const s = localStorage.getItem('brokerai.branchDesks');
-      if (s) return JSON.parse(s);
-    } catch(e) {}
-    return demoBranchDesks;
+    return getStoredCollection('brokerai.branchDesks', demoBranchDesks);
   }
 
   function saveStoredBranchDesks(desks) {
@@ -15571,11 +15668,7 @@ Best regards,
   ];
 
   function getStoredTeamRoster() {
-    try {
-      const s = localStorage.getItem('brokerai.teamRoster');
-      if (s) return JSON.parse(s);
-    } catch(e) {}
-    return demoTeamRoster;
+    return getStoredCollection('brokerai.teamRoster', demoTeamRoster);
   }
 
   function saveStoredTeamRoster(roster) {
@@ -15653,11 +15746,7 @@ Best regards,
       <!-- 1-CLICK WHATSAPP ACTIVATION BUTTON -->
       <div style="display:flex;flex-direction:column;gap:10px;">
         <button class="button primary" id="wa-instant-activate-btn" style="background:#059669;color:#fff;font-weight:800;padding:12px;font-size:14px;box-shadow:0 4px 14px rgba(5,150,105,0.3);width:100%;justify-content:center;gap:8px;">
-          ${svgIcon('whatsapp', 18)} Activate via WhatsApp (UPI / Invoice)
-        </button>
-
-        <button class="button secondary" id="instant-demo-activate-btn" style="width:100%;justify-content:center;font-size:12.5px;padding:10px;">
-          🚀 Test with Full Demo Access First
+          ${svgIcon('whatsapp', 18)} Request Upgrade via WhatsApp (UPI / Invoice)
         </button>
       </div>`;
 
@@ -15670,26 +15759,18 @@ Best regards,
 
     if (modal.querySelector('#wa-instant-activate-btn')) modal.querySelector('#wa-instant-activate-btn').onclick = () => {
       const waMsg = encodeURIComponent(
-        `*BROKERAI SUBSCRIPTION ACTIVATION ORDER*\n\n` +
+        `*REBROKERAI SUBSCRIPTION UPGRADE ORDER*\n\n` +
         `🏢 Agency: ${agencyName}\n` +
+        `✉️ Account: ${state.user?.email || state.agencySettings?.contactEmail || ''}\n` +
         `📦 Plan: ${tier.name}\n` +
         `⏱️ Tenure: ${tenure.label} (${months} Months)\n` +
         `💰 Total Amount: ₹${totalBilled.toLocaleString('en-IN')}\n` +
         `🎉 Savings: ₹${totalSaved.toLocaleString('en-IN')}\n\n` +
-        `Please share the UPI QR code / NEFT details for instant activation.`
+        `Please share the UPI QR code / NEFT details for instant upgrade.`
       );
       window.open(`https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${waMsg}`, '_blank');
       showToast('Opening WhatsApp order desk...', 'success');
       close();
-    };
-
-    if (modal.querySelector('#instant-demo-activate-btn')) modal.querySelector('#instant-demo-activate-btn').onclick = () => {
-      close();
-      state.demo = true;
-      localStorage.setItem('brokerai.demo', 'true');
-      location.hash = '#/dashboard';
-      render();
-      showToast('🚀 VIP Pro Demo Mode active! Enjoy unlimited features.', 'success');
     };
   }
 
@@ -16739,7 +16820,7 @@ Best regards,
 
       const hostOrigin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://www.rebrokerai.in';
       const planTitle = plan === 'agency' ? 'Agency Elite (₹3,000/mo)' : (plan === 'pro' ? 'Pro Closer (₹1,200/mo)' : 'Starter Solo (₹600/mo)');
-      const waText = `Hello ${ownerName} Ji!%0A%0AYour *ReBrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been activated.%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${email}%0A⚡ *Access Method:* Enter your authorized email above to receive your private 6-digit OTP code in your inbox.`;
+      const waText = `Hello ${ownerName} Ji!%0A%0AYour *ReBrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been activated.%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${email}%0A⚡ *How to Sign In:* Enter your authorized email above, then click the private Log In link sent to your inbox (or enter 6-digit OTP).`;
       const waUrl = `https://api.whatsapp.com/send?phone=${phone.replace(/[^0-9]/g, '')}&text=${waText}`;
 
       logAuditEvent(`👑 Granted package ${planTitle} to ${agencyName} for ${ownerName} (${email})`);
@@ -16967,6 +17048,10 @@ Best regards,
   window.promptGrantPackageModal = promptGrantPackageModal;
   window.sendTestWhatsAppPitch = sendTestWhatsAppPitch;
   window.exportTeamDirectoryCSV = exportTeamDirectoryCSV;
+  window.getStoredLeads = getStoredLeads;
+  window.clearWorkspaceToEmpty = clearWorkspaceToEmpty;
+  window.restoreSampleWorkspaceData = restoreSampleWorkspaceData;
+  window.planActivationModal = planActivationModal;
   window.render = render;
   window.homeView = homeView;
   window.dashboard = dashboard;
