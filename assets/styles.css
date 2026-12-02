@@ -1,47 +1,52 @@
 :root {
-  /* Apple Human Interface Palette (Minimal, Clean, Crisp) */
+  /* ReBrokerAI Unified Architectural SaaS Palette */
+  --navy: #0b1628;
+  --navy-2: #13233d;
   --ink: #0f172a;
   --ink-secondary: #334155;
   --muted: #64748b;
   --muted-light: #94a3b8;
-  --line: #edf2f7;
-  --line-subtle: #f1f5f9;
-  --canvas: #f6f8fc;
+  --line: rgba(15, 23, 42, 0.085);
+  --line-subtle: rgba(15, 23, 42, 0.05);
+  --canvas: #f7f5f0;
   --card: #ffffff;
-  --brand: #2563eb;
-  --brand-hover: #1d4ed8;
-  --brand-accent: #2563eb;
-  --brand-accent-hover: #1d4ed8;
-  --brand-soft: #eff6ff;
+  --card-soft: #faf9f6;
+  --brand: #0b1628;
+  --brand-hover: #13233d;
+  --brand-accent: #0f6d52;
+  --brand-accent-hover: #0b5741;
+  --brand-soft: #eaf4f0;
+  --champagne: #b89b66;
+  --champagne-soft: #f4efe6;
   --nav: #ffffff;
-  --nav-active: #eff6ff;
+  --nav-active: #eef2f7;
   --nav-muted: #64748b;
-  --danger: #ef4444;
-  --danger-soft: #fee2e2;
-  --success: #16a34a;
-  --success-soft: #dcfce7;
-  --warning: #f59e0b;
-  --warning-soft: #fef3c7;
-  --purple: #8b5cf6;
-  --purple-soft: #f3e8ff;
-  --teal: #06b6d4;
-  --teal-soft: #e0f2fe;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --success: #0f6d52;
+  --success-soft: #eaf4f0;
+  --warning: #b45309;
+  --warning-soft: #f6efe2;
+  --purple: #6366f1;
+  --purple-soft: #eef2ff;
+  --teal: #0f6d52;
+  --teal-soft: #eaf4f0;
 
-  /* Apple Multi-Layer Smooth Shadows */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.03);
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.02);
-  --shadow-md: 0 4px 16px -2px rgba(0, 0, 0, 0.05), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
-  --shadow-lg: 0 12px 32px -4px rgba(0, 0, 0, 0.07), 0 4px 12px -2px rgba(0, 0, 0, 0.03);
-  --shadow-hover: 0 8px 24px -4px rgba(0, 0, 0, 0.08);
+  /* Multi-Layer Subtle Elevation */
+  --shadow-sm: 0 1px 2px rgba(11, 22, 40, 0.04);
+  --shadow: 0 1px 3px rgba(11, 22, 40, 0.04), 0 6px 18px -4px rgba(11, 22, 40, 0.04);
+  --shadow-md: 0 4px 16px -2px rgba(11, 22, 40, 0.06), 0 2px 6px -1px rgba(11, 22, 40, 0.03);
+  --shadow-lg: 0 16px 36px -6px rgba(11, 22, 40, 0.09), 0 4px 12px -2px rgba(11, 22, 40, 0.04);
+  --shadow-hover: 0 12px 28px -6px rgba(11, 22, 40, 0.1), 0 2px 8px rgba(11, 22, 40, 0.04);
 
-  /* Apple Radii */
-  --radius-sm: 8px;
+  /* Consistent Geometric Radii */
+  --radius-sm: 9px;
   --radius: 12px;
   --radius-lg: 16px;
   --radius-xl: 20px;
   --radius-pill: 9999px;
 
-  /* Apple Snappy Motion */
+  /* Snappy Micro-Interaction Timing */
   --ease-apple: cubic-bezier(0.16, 1, 0.3, 1);
   --transition-fast: all 0.15s ease;
   --transition-normal: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
@@ -52,7 +57,7 @@ body {
   margin: 0;
   background: var(--canvas);
   color: var(--ink);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font: 14px/1.55 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   letter-spacing: -0.012em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -8685,7 +8690,7 @@ aside.drawer {
    ========================================================================== */
 
 :root {
-  --apple-font-stack: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --apple-font-stack: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
 html, body {
@@ -8697,7 +8702,7 @@ html, body {
   -webkit-font-smoothing: antialiased !important;
   -moz-osx-font-smoothing: grayscale !important;
   text-rendering: optimizeLegibility !important;
-  background: var(--canvas, #f6f8fc) !important;
+  background: var(--canvas, #f7f5f0) !important;
 }
 
 /* --- UNIVERSAL STICKY TOPBAR --- */
@@ -9027,25 +9032,26 @@ table td {
 }
 
 .mobile-slide-drawer .drawer-nav-item:hover {
-  background: #f1f5f9 !important;
-  color: #000000 !important;
+  background: #f5f3ee !important;
+  color: #0b1628 !important;
 }
 
 .mobile-slide-drawer .drawer-nav-item.active {
-  background: #eff6ff !important;
-  color: #1d4ed8 !important;
+  background: #0b1628 !important;
+  color: #ffffff !important;
+  border-color: #0b1628 !important;
 }
 
 .mobile-slide-drawer .drawer-nav-item.active span {
-  color: #1d4ed8 !important;
+  color: #ffffff !important;
 }
 
 .mobile-slide-drawer .drawer-nav-icon {
-  color: #000000 !important;
+  color: #334155 !important;
 }
 
 .mobile-slide-drawer .drawer-nav-item.active .drawer-nav-icon {
-  color: #1d4ed8 !important;
+  color: #6ee7b7 !important;
 }
 
 .mobile-slide-drawer .drawer-tool-btn {
@@ -9857,24 +9863,25 @@ body {
 }
 
 .home-shell {
-  --h-bg: #f5f3ee;
-  --h-obsidian: #0b110f;
-  --h-obsidian-card: #111916;
+  --h-bg: #f7f5f0;
+  --h-obsidian: #0b1628;
+  --h-obsidian-card: #112039;
   --h-surface: #ffffff;
-  --h-surface-soft: #f9f8f4;
-  --h-ink: #131715;
-  --h-ink-soft: #434c47;
-  --h-muted: #68736d;
-  --h-accent: #185c43;
-  --h-accent-sage: #7dd3ae;
-  --h-accent-soft: #e8f3ee;
-  --h-border: rgba(19, 23, 21, 0.085);
-  --h-border-strong: rgba(19, 23, 21, 0.18);
+  --h-surface-soft: #faf9f6;
+  --h-ink: #0f172a;
+  --h-ink-soft: #334155;
+  --h-muted: #64748b;
+  --h-accent: #0f6d52;
+  --h-accent-sage: #6ee7b7;
+  --h-accent-soft: #eaf4f0;
+  --h-champagne: #e7d9bc;
+  --h-border: rgba(15, 23, 42, 0.085);
+  --h-border-strong: rgba(15, 23, 42, 0.18);
   min-height: 100vh;
   background-color: var(--h-bg);
   background-image:
-    radial-gradient(ellipse 65% 40% at 15% 58%, rgba(24, 92, 67, 0.045), transparent 68%),
-    radial-gradient(ellipse 60% 35% at 88% 72%, rgba(180, 152, 108, 0.065), transparent 65%);
+    radial-gradient(ellipse 65% 40% at 15% 58%, rgba(15, 109, 82, 0.045), transparent 68%),
+    radial-gradient(ellipse 60% 35% at 88% 72%, rgba(184, 155, 102, 0.07), transparent 65%);
   color: var(--h-ink);
   font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -9883,15 +9890,15 @@ body {
   position: relative;
 }
 
-/* Sticky Obsidian Glass Header */
+/* Sticky Midnight Navy Glass Header */
 .home-nav-wrap {
   position: sticky;
   top: 0;
   z-index: 95;
-  background: rgba(11, 17, 15, 0.84);
+  background: rgba(11, 22, 40, 0.88);
   backdrop-filter: blur(20px) saturate(150%);
   -webkit-backdrop-filter: blur(20px) saturate(150%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
 }
 
 .home-nav {
@@ -9909,7 +9916,7 @@ body {
   align-items: center;
   gap: 10px;
   text-decoration: none;
-  color: #f8faf9;
+  color: #f8fafc;
   cursor: pointer;
 }
 
@@ -9917,8 +9924,8 @@ body {
   width: 33px;
   height: 33px;
   border-radius: 10px;
-  background: linear-gradient(155deg, #1b654a 0%, #0f2e22 100%);
-  border: 1px solid rgba(125, 211, 174, 0.25);
+  background: linear-gradient(155deg, #163056 0%, #0f6d52 100%);
+  border: 1px solid rgba(231, 217, 188, 0.28);
   display: grid;
   place-items: center;
   color: #ffffff;
@@ -10024,12 +10031,12 @@ body {
   box-shadow: 0 10px 24px rgba(19, 23, 21, 0.16);
 }
 
-/* Inverted luminous buttons inside dark obsidian hero/nav */
+/* Inverted luminous buttons inside Midnight Navy hero/nav */
 .home-nav .home-btn-primary,
 .home-hero .home-btn-primary {
-  background: #f5f3ee;
-  border-color: #f5f3ee;
-  color: #0b110f;
+  background: #f7f5f0;
+  border-color: #f7f5f0;
+  color: #0b1628;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
 }
 
@@ -10037,15 +10044,15 @@ body {
 .home-hero .home-btn-primary:hover {
   background: #ffffff;
   border-color: #ffffff;
-  color: #0b110f;
-  box-shadow: 0 12px 28px rgba(125, 211, 174, 0.18);
+  color: #0b1628;
+  box-shadow: 0 12px 28px rgba(15, 109, 82, 0.22);
 }
 
 .home-nav .home-btn-ghost,
 .home-hero .home-btn-ghost {
   background: rgba(255, 255, 255, 0.07);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #edf2ef;
+  color: #f1f5f9;
 }
 
 .home-nav .home-btn-ghost:hover,
@@ -10067,17 +10074,17 @@ body {
   padding: 0 24px;
 }
 
-/* Obsidian-to-Stone Bridging Hero Canvas */
+/* Midnight Navy to Warm Off-White Bridging Hero Canvas */
 .home-hero {
   padding: 68px 0 42px;
   text-align: center;
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(ellipse 920px 440px at 50% 40px, rgba(45, 138, 102, 0.24), transparent 68%),
-    radial-gradient(ellipse 560px 340px at 84% 140px, rgba(206, 172, 114, 0.12), transparent 65%),
-    radial-gradient(ellipse 500px 320px at 14% 180px, rgba(71, 125, 168, 0.11), transparent 62%),
-    linear-gradient(to bottom, #0b110f 0%, #0b110f 620px, #f5f3ee 620px, #f5f3ee 100%);
+    radial-gradient(ellipse 920px 440px at 50% 40px, rgba(15, 109, 82, 0.24), transparent 68%),
+    radial-gradient(ellipse 560px 340px at 84% 140px, rgba(200, 170, 110, 0.14), transparent 65%),
+    radial-gradient(ellipse 500px 320px at 14% 180px, rgba(37, 78, 138, 0.16), transparent 62%),
+    linear-gradient(to bottom, #0b1628 0%, #0b1628 620px, #f7f5f0 620px, #f7f5f0 100%);
 }
 
 /* Masked fine architectural grid over the dark hero portion */
@@ -10159,7 +10166,7 @@ body {
   font-weight: 400;
   font-size: 1.11em;
   letter-spacing: -0.015em;
-  color: #a9e6ca;
+  color: #e7d9bc;
   background: none;
   -webkit-text-fill-color: currentColor;
 }
@@ -10167,7 +10174,7 @@ body {
 .home-hero-sub {
   font-size: clamp(15px, 1.75vw, 17px);
   line-height: 1.66;
-  color: #c4d0ca;
+  color: #cbd5e1;
   max-width: 630px;
   margin: 0 auto 30px;
   font-weight: 400;
@@ -10227,7 +10234,7 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 12px 18px;
-  background: #131b18;
+  background: #101e34;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   gap: 12px;
   flex-wrap: wrap;
@@ -10239,7 +10246,7 @@ body {
   gap: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: #a9bbb2;
+  color: #cbd5e1;
 }
 
 .home-showcase-live i {
@@ -10257,8 +10264,8 @@ body {
 }
 
 .home-crm-rail {
-  background: #0e1412;
-  color: #cbd5cf;
+  background: #0c1729;
+  color: #cbd5e1;
   padding: 20px 12px;
   display: flex;
   flex-direction: column;
@@ -10648,9 +10655,9 @@ body {
 }
 
 .home-module-card.home-module-dark {
-  background: linear-gradient(155deg, #101815 0%, #162b22 100%);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: #f5f7f6;
+  background: linear-gradient(155deg, #0b1628 0%, #132540 100%);
+  border-color: rgba(255, 255, 255, 0.09);
+  color: #f8fafc;
 }
 
 .home-module-card.home-module-dark .home-module-title {
@@ -10658,27 +10665,27 @@ body {
 }
 
 .home-module-card.home-module-dark .home-module-desc {
-  color: #b4c2bc;
+  color: #cbd5e1;
 }
 
 .home-module-card.home-module-dark .home-module-icon {
   background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: rgba(231, 217, 188, 0.22);
   color: var(--h-accent-sage);
 }
 
 .home-module-card.home-module-dark .home-module-index {
-  color: rgba(255, 255, 255, 0.45);
+  color: rgba(231, 217, 188, 0.65);
 }
 
 .home-module-card.home-module-dark .home-tag {
   background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #dbe5e0;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
 }
 
 .home-module-card.home-module-tinted {
-  background: linear-gradient(180deg, #faf9f5 0%, #f1efe7 100%);
+  background: linear-gradient(180deg, #faf8f3 0%, #f3ede2 100%);
 }
 
 .home-module-card:hover {
@@ -10823,10 +10830,10 @@ body {
 }
 
 .home-plan-card.featured {
-  border: 1px solid rgba(125, 211, 174, 0.22);
-  background: linear-gradient(160deg, #0e1613 0%, #152b22 100%);
+  border: 1px solid rgba(231, 217, 188, 0.25);
+  background: linear-gradient(160deg, #0b1628 0%, #132540 100%);
   color: #ffffff;
-  box-shadow: 0 28px 56px -18px rgba(11, 17, 15, 0.34);
+  box-shadow: 0 28px 56px -18px rgba(11, 22, 40, 0.36);
 }
 
 .home-plan-card.featured .home-plan-name,
@@ -10836,24 +10843,24 @@ body {
 
 .home-plan-card.featured .home-plan-price span,
 .home-plan-card.featured .home-plan-scope {
-  color: #a9bbb2;
+  color: #cbd5e1;
 }
 
 .home-plan-card.featured .home-plan-list {
-  color: #dce5e0;
-  border-top-color: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  border-top-color: rgba(255, 255, 255, 0.11);
 }
 
 .home-plan-card.featured .home-plan-cta {
-  background: #f5f3ee;
-  border-color: #f5f3ee;
-  color: #0b110f;
+  background: #f7f5f0;
+  border-color: #f7f5f0;
+  color: #0b1628;
 }
 
 .home-plan-card.featured .home-plan-cta:hover {
   background: #ffffff;
   border-color: #ffffff;
-  color: #0b110f;
+  color: #0b1628;
 }
 
 .home-plan-head {
@@ -10877,8 +10884,8 @@ body {
   letter-spacing: 0.05em;
   padding: 3.5px 9.5px;
   border-radius: 999px;
-  background: rgba(125, 211, 174, 0.16);
-  color: var(--h-accent-sage);
+  background: rgba(231, 217, 188, 0.16);
+  color: #e7d9bc;
 }
 
 .home-plan-price {
@@ -10918,18 +10925,19 @@ body {
   gap: 8px;
 }
 
-/* Bottom Obsidian CTA & Footer */
+/* Bottom Midnight Navy CTA & Footer */
 .home-footer-cta {
   background:
-    radial-gradient(ellipse 65% 75% at 50% 0%, rgba(125, 211, 174, 0.14), transparent 70%),
-    linear-gradient(150deg, #0b110f 0%, #142820 100%);
+    radial-gradient(ellipse 65% 75% at 50% 0%, rgba(15, 109, 82, 0.24), transparent 70%),
+    radial-gradient(ellipse 45% 55% at 88% 15%, rgba(200, 170, 110, 0.14), transparent 68%),
+    linear-gradient(150deg, #0b1628 0%, #132540 100%);
   color: #ffffff;
   border-radius: 24px;
   padding: 54px 36px;
   text-align: center;
   margin-bottom: 48px;
   border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 0 28px 60px -18px rgba(11, 17, 15, 0.28);
+  box-shadow: 0 28px 60px -18px rgba(11, 22, 40, 0.3);
 }
 
 .home-footer-cta-title {
@@ -10947,13 +10955,13 @@ body {
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: #8be0bc;
+  color: #e7d9bc;
   margin-bottom: 10px;
 }
 
 .home-footer-cta-sub {
   font-size: 14.5px;
-  color: #cdd8d2;
+  color: #cbd5e1;
   max-width: 520px;
   margin: 0 auto 26px;
   line-height: 1.62;
@@ -11035,8 +11043,8 @@ body {
   .home-hero {
     padding: 46px 0 32px;
     background:
-      radial-gradient(ellipse 90% 340px at 50% 0%, rgba(45, 138, 102, 0.22), transparent 68%),
-      linear-gradient(to bottom, #0b110f 0%, #0b110f 560px, #f5f3ee 560px, #f5f3ee 100%);
+      radial-gradient(ellipse 90% 340px at 50% 0%, rgba(15, 109, 82, 0.22), transparent 68%),
+      linear-gradient(to bottom, #0b1628 0%, #0b1628 560px, #f7f5f0 560px, #f7f5f0 100%);
   }
   .home-hero::before {
     height: 560px;
@@ -11059,6 +11067,368 @@ body {
   .home-footer-cta {
     padding: 38px 20px;
   }
+}
+
+/* ==========================================================================
+   UNIFIED SAAS VISUAL SYSTEM — LOGIN, MICROSITE, WORKSPACE, PROPERTY & PRICING
+   Strictly visual polish (0 logic, route, pricing, or workflow changes)
+   ========================================================================== */
+
+/* 1. Partner Sign In / OTP Portal (.auth & .otp-auth-card) */
+.auth {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% -8%, rgba(11, 22, 40, 0.08), transparent 65%),
+    radial-gradient(ellipse 45% 40% at 88% 14%, rgba(15, 109, 82, 0.06), transparent 60%),
+    #f7f5f0;
+}
+
+.otp-auth-card {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  border-radius: 24px;
+  box-shadow: 0 24px 56px -14px rgba(11, 22, 40, 0.12), 0 4px 14px rgba(11, 22, 40, 0.04);
+}
+
+.otp-brand-icon {
+  background: linear-gradient(145deg, #0b1628 0%, #0f6d52 100%) !important;
+  box-shadow: 0 6px 16px rgba(11, 22, 40, 0.24) !important;
+}
+
+.phone-input-wrap {
+  background: #faf9f6;
+  border: 1.5px solid rgba(15, 23, 42, 0.13);
+}
+
+.phone-input-wrap:focus-within,
+.otp-digit-input:focus {
+  border-color: #0f6d52 !important;
+  background: #ffffff;
+  box-shadow: 0 0 0 3.5px rgba(15, 109, 82, 0.14) !important;
+}
+
+/* 2. App Shell Canvas, Topbar & Slide Navigation Drawer */
+.shell,
+.main {
+  background: #f7f5f0 !important;
+}
+
+.topbar {
+  background: rgba(255, 255, 255, 0.9) !important;
+  backdrop-filter: blur(18px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 4px rgba(11, 22, 40, 0.03) !important;
+}
+
+.topbar-brand-wrap .mark {
+  background: linear-gradient(145deg, #0b1628 0%, #152b4a 100%) !important;
+  box-shadow: 0 3px 10px rgba(11, 22, 40, 0.22) !important;
+}
+
+.topbar-hamburger-btn {
+  background: #faf9f6 !important;
+  border-color: rgba(15, 23, 42, 0.11) !important;
+}
+
+.topbar-hamburger-btn:hover {
+  background: #ffffff !important;
+  border-color: #0b1628 !important;
+  color: #0b1628 !important;
+}
+
+.topbar-search-box {
+  background: #faf9f6 !important;
+  border: 1px solid rgba(15, 23, 42, 0.1) !important;
+}
+
+.topbar-search-box:hover,
+.topbar-search-box:focus-within {
+  background: #ffffff !important;
+  border-color: #0f6d52 !important;
+  box-shadow: 0 0 0 3px rgba(15, 109, 82, 0.11) !important;
+}
+
+.topbar-action-pill.emerald {
+  background: #eaf4f0 !important;
+  color: #0f6d52 !important;
+  border-color: #b7decb !important;
+}
+
+.topbar-action-pill.emerald:hover {
+  background: #dcf0e8 !important;
+  border-color: #84caa9 !important;
+}
+
+.topbar-action-pill.neutral {
+  background: #faf9f6 !important;
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+.mobile-slide-drawer .drawer-header-brand {
+  background: linear-gradient(145deg, #0b1628 0%, #132540 100%) !important;
+}
+
+.mobile-slide-drawer .drawer-header-brand .mark {
+  background: linear-gradient(145deg, #163056 0%, #0f6d52 100%) !important;
+}
+
+.mobile-bottom-nav {
+  background: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(18px) !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.08) !important;
+}
+
+.mobile-bottom-nav-item.active {
+  color: #0b1628 !important;
+}
+
+/* 3. Surfaces, KPIs, Cards, Tables & Empty States */
+.metric,
+.card,
+.apple-card,
+.lead-card,
+.deal-card,
+.deal-kanban-card,
+.visit-card,
+.agenda-card,
+.match-card,
+.vault-card,
+.commission-card,
+.settings-group-card,
+.plan-card,
+.table-wrap {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(11, 22, 40, 0.03), 0 6px 18px -6px rgba(11, 22, 40, 0.04);
+}
+
+.metric:hover,
+.card:hover,
+.lead-card:hover,
+.deal-card:hover,
+.deal-kanban-card:hover,
+.visit-card:hover,
+.match-card:hover,
+.vault-card:hover,
+.commission-card:hover {
+  border-color: rgba(15, 23, 42, 0.16);
+  box-shadow: 0 12px 28px -8px rgba(11, 22, 40, 0.09);
+}
+
+.kanban-col {
+  background: #f3f1ec;
+  border: 1px solid rgba(15, 23, 42, 0.07);
+  border-radius: 16px;
+}
+
+.table th {
+  background: #faf9f6 !important;
+  color: #475569 !important;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.09) !important;
+}
+
+.table tbody tr:hover td {
+  background: #faf9f6;
+}
+
+.empty {
+  background: #faf9f6;
+  border: 1px dashed rgba(15, 23, 42, 0.14);
+  border-radius: 16px;
+}
+
+/* 4. Real Estate Property Cards & Public Property Microsite */
+.property-card {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  border-radius: 18px;
+  box-shadow: 0 2px 6px rgba(11, 22, 40, 0.03), 0 10px 26px -8px rgba(11, 22, 40, 0.05);
+}
+
+.property-card:hover {
+  transform: translateY(-3px);
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 18px 36px -10px rgba(11, 22, 40, 0.11);
+}
+
+.property-card-banner {
+  background:
+    radial-gradient(ellipse 80% 90% at 90% 0%, rgba(15, 109, 82, 0.24), transparent 65%),
+    linear-gradient(135deg, #0b1628 0%, #132540 100%);
+  border-bottom: 1px solid rgba(231, 217, 188, 0.18);
+}
+
+.property-card img {
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.property-card:hover img {
+  transform: scale(1.025);
+}
+
+.meta-pill,
+.amenity-tag {
+  background: #faf9f6;
+  border-color: rgba(15, 23, 42, 0.09);
+  color: #334155;
+}
+
+.property-card-footer {
+  background: #faf9f6;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.microsite-wrap {
+  background: #f7f5f0;
+  font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.microsite-top-nav {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.microsite-brand-logo {
+  background: linear-gradient(145deg, #0b1628 0%, #132540 100%);
+  color: #e7d9bc;
+}
+
+.microsite-hero-card {
+  border-radius: 22px;
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  box-shadow: 0 20px 44px -14px rgba(11, 22, 40, 0.1);
+}
+
+.microsite-thumbs {
+  background: #faf9f6;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.microsite-thumb.active {
+  border-color: #0b1628;
+  box-shadow: 0 0 0 2px rgba(15, 109, 82, 0.25);
+}
+
+/* 5. Buttons, Form Inputs, Filters & Status Indicators */
+.button.primary {
+  background: linear-gradient(145deg, #0b1628 0%, #132540 100%);
+  border-color: #0b1628;
+  box-shadow: 0 2px 8px rgba(11, 22, 40, 0.16);
+}
+
+.button.primary:hover {
+  background: linear-gradient(145deg, #132540 0%, #1c3458 100%);
+  border-color: #1c3458;
+}
+
+.button.hero-btn {
+  background: linear-gradient(145deg, #0f6d52 0%, #0b5741 100%);
+  border-color: #0f6d52;
+  box-shadow: 0 4px 14px rgba(15, 109, 82, 0.24);
+}
+
+.button.hero-btn:hover {
+  background: linear-gradient(145deg, #0b5741 0%, #094634 100%);
+  border-color: #0b5741;
+}
+
+.button.secondary {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+}
+
+.button.secondary:hover {
+  background: #faf9f6;
+  border-color: rgba(15, 23, 42, 0.28);
+}
+
+.input:focus,
+.select:focus,
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: #0f6d52 !important;
+  box-shadow: 0 0 0 3px rgba(15, 109, 82, 0.12) !important;
+}
+
+.filter-tabs {
+  background: #efede6;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.filter-tab.active {
+  background: #ffffff;
+  color: #0b1628;
+  box-shadow: 0 1px 4px rgba(11, 22, 40, 0.08);
+}
+
+.match-score-badge.high,
+.doc-badge.verified,
+.badge.green {
+  background: #eaf4f0;
+  color: #0f6d52;
+  border-color: #b7decb;
+}
+
+.badge.warm,
+.doc-badge.pending {
+  background: #f4efe6;
+  color: #8a6424;
+  border-color: #e2d1b1;
+}
+
+/* 6. Pricing Page Visual Polish (Zero changes to plans, prices, quotas, or copy) */
+.pricing-kicker {
+  color: #0f6d52;
+  background: #eaf4f0;
+  border-color: #b7decb;
+}
+
+.tenure-picker {
+  background: #efede6;
+  border-color: rgba(15, 23, 42, 0.08);
+}
+
+.tenure-save-tag {
+  background: #eaf4f0;
+  color: #0f6d52;
+  border-color: #b7decb;
+}
+
+.plan-card.popular {
+  border: 2px solid #0b1628;
+  box-shadow: 0 20px 44px -14px rgba(11, 22, 40, 0.16);
+  background: linear-gradient(180deg, #ffffff 0%, #faf8f3 100%);
+}
+
+.plan-popular-badge {
+  background: linear-gradient(135deg, #0b1628 0%, #132540 100%);
+  color: #e7d9bc;
+  box-shadow: 0 4px 12px rgba(11, 22, 40, 0.24);
+}
+
+.plan-feature-icon {
+  background: #eaf4f0;
+  color: #0f6d52;
+}
+
+.plan-cta-btn.primary {
+  background: #0b1628;
+  color: #ffffff;
+  box-shadow: 0 6px 18px rgba(11, 22, 40, 0.22);
+}
+
+.plan-cta-btn.primary:hover {
+  background: #132540;
+}
+
+.enterprise-custom-banner {
+  background: linear-gradient(145deg, #0b1628 0%, #132540 100%);
+  border: 1px solid rgba(231, 217, 188, 0.18);
 }
 
 
