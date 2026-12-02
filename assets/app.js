@@ -50,6 +50,123 @@
     return data;
   }
 
+  // Immutable server-verified session lock (cannot be overridden by DevTools localStorage edits)
+  let lockedVerifiedPlan = null;
+  let lockedVerifiedRole = null;
+  let lockedVerifiedDevices = [];
+  let lockedMaxDevices = 2;
+
+  function normalizePlanId(raw) {
+    const r = String(raw || '').toLowerCase().trim();
+    if (!r) return 'starter';
+    if (r.includes('agency') || r.includes('elite') || r.includes('enterprise')) return 'agency';
+    if (r.includes('starter') || r.includes('solo')) return 'starter';
+    if (r.includes('pro') || r.includes('closer')) return 'pro';
+    return 'starter';
+  }
+
+  const detectDevice = () => {
+    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+    let os = 'Windows PC 💻';
+    if (/Android/i.test(ua)) os = 'Android Phone 📱';
+    else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iPhone / iOS 🍏';
+    else if (/Macintosh|Mac OS X/i.test(ua)) os = 'MacBook / macOS 🖥️';
+    else if (/Linux/i.test(ua)) os = 'Linux OS 🐧';
+
+    let browser = 'Chrome';
+    if (/Safari/i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
+    else if (/Edg/i.test(ua)) browser = 'Edge';
+    else if (/Firefox/i.test(ua)) browser = 'Firefox';
+
+    return `${os} · ${browser}`;
+  };
+
+  const getDeviceSignature = () => {
+    try {
+      let sig = localStorage.getItem('brokerai.deviceSignature');
+      if (!sig) {
+        sig = 'dev-' + Math.random().toString(36).substring(2, 8) + '-' + Date.now().toString(36);
+        localStorage.setItem('brokerai.deviceSignature', sig);
+      }
+      return sig;
+    } catch (e) {
+      return 'dev-standard';
+    }
+  };
+
+  async function registerClientDeviceSupabase(accessToken, clientRow = null) {
+    const devId = getDeviceSignature();
+    const devLabel = detectDevice().replace(/[^\x20-\x7E\u00B7]/g, '').trim() || 'Web Browser';
+    const maxAllowed = clientRow?.role === 'SUPER_ADMIN' ? 10 : Math.max(1, Number(clientRow?.max_devices) || 2);
+
+    try {
+      const rpcRes = await supabaseRequest('/rest/v1/rpc/register_client_device', {
+        method: 'POST',
+        bearerToken: accessToken,
+        body: { p_device_id: devId, p_device_label: devLabel }
+      });
+      const res = Array.isArray(rpcRes) ? rpcRes[0] : rpcRes;
+      if (res && res.allowed === false) {
+        if (res.reason === 'DEVICE_LIMIT_REACHED') {
+          const activeList = Array.isArray(res.devices) ? res.devices : [];
+          const names = activeList.map((d, i) => `${i + 1}. ${d.device_label || d.device_id}`).join(' | ');
+          const err = new Error(
+            `Maximum ${res.max_devices || maxAllowed} device logins allowed per license. Active devices: ${names || '2 devices'}. Sign out on an old device or contact Admin on WhatsApp to reset.`
+          );
+          err.code = 'DEVICE_LIMIT_REACHED';
+          err.devices = activeList;
+          throw err;
+        }
+        throw new Error(
+          res.reason === 'EXPIRED'
+            ? 'Your brokerage subscription has expired. Contact Admin to renew.'
+            : 'Your workspace license is currently inactive. Contact Admin.'
+        );
+      }
+      if (res && res.allowed === true) {
+        lockedVerifiedDevices = Array.isArray(res.devices) ? res.devices : [{ device_id: devId, device_label: devLabel }];
+        lockedMaxDevices = Number(res.max_devices) || maxAllowed;
+        try { localStorage.setItem('brokerai.boundDevices', JSON.stringify(lockedVerifiedDevices)); } catch {}
+        return res;
+      }
+    } catch (err) {
+      if (err?.code === 'DEVICE_LIMIT_REACHED') throw err;
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('expired') || msg.includes('inactive')) throw err;
+      // Graceful fallback only when RPC is not yet installed (e.g. 404 PGRST202)
+    }
+
+    if (clientRow && clientRow.role !== 'SUPER_ADMIN') {
+      const existing = Array.isArray(clientRow.active_devices) ? clientRow.active_devices : [];
+      const alreadyBound = existing.some(d => d && (d.device_id === devId || d === devId));
+      if (!alreadyBound && existing.length >= maxAllowed) {
+        const names = existing.map((d, i) => `${i + 1}. ${d.device_label || d.device_id || d}`).join(' | ');
+        const err = new Error(
+          `Maximum ${maxAllowed} device logins allowed per license. Active devices: ${names}. Sign out on an old device or contact Admin on WhatsApp to reset.`
+        );
+        err.code = 'DEVICE_LIMIT_REACHED';
+        err.devices = existing;
+        throw err;
+      }
+      lockedVerifiedDevices = alreadyBound ? existing : [...existing, { device_id: devId, device_label: devLabel }];
+      lockedMaxDevices = maxAllowed;
+      try { localStorage.setItem('brokerai.boundDevices', JSON.stringify(lockedVerifiedDevices)); } catch {}
+    }
+    return { allowed: true, max_devices: maxAllowed, devices: lockedVerifiedDevices };
+  }
+
+  async function unregisterClientDeviceSupabase(accessToken) {
+    const { configured } = getSupabaseConfig();
+    if (!configured || !accessToken) return;
+    try {
+      await supabaseRequest('/rest/v1/rpc/unregister_client_device', {
+        method: 'POST',
+        bearerToken: accessToken,
+        body: { p_device_id: getDeviceSignature() }
+      });
+    } catch {}
+  }
+
   async function sendEmailOtpSupabase(email) {
     const normalized = String(email || '').trim().toLowerCase();
     if (!normalized || !normalized.includes('@')) {
@@ -97,8 +214,17 @@
   }
 
   function hydrateApprovedClientSession({ accessToken, refreshToken = '', clientRow, emailFallback = '' }) {
-    const planTier = (clientRow.package_tier || 'pro').toLowerCase();
+    const planTier = normalizePlanId(clientRow.package_tier || 'starter');
     const isSuperAdmin = clientRow.role === 'SUPER_ADMIN';
+    const normalizedEmail = String(clientRow.email || emailFallback || '').trim().toLowerCase();
+
+    lockedVerifiedPlan = planTier;
+    lockedVerifiedRole = clientRow.role || 'PRINCIPAL_BROKER';
+    if (Array.isArray(clientRow.active_devices)) {
+      lockedVerifiedDevices = clientRow.active_devices;
+      try { localStorage.setItem('brokerai.boundDevices', JSON.stringify(lockedVerifiedDevices)); } catch {}
+    }
+    lockedMaxDevices = isSuperAdmin ? 10 : Math.max(1, Number(clientRow.max_devices) || 2);
 
     state.isOwnerAuthenticated = isSuperAdmin;
     if (isSuperAdmin) localStorage.setItem('brokerai.owner_auth', 'true');
@@ -109,8 +235,8 @@
 
     state.user = {
       fullName: clientRow.owner_name || 'Partner Broker',
-      role: clientRow.role || 'PRINCIPAL_BROKER',
-      email: clientRow.email || emailFallback,
+      role: lockedVerifiedRole,
+      email: normalizedEmail,
       phone: clientRow.phone || '',
       agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
       packageTier: planTier
@@ -125,11 +251,31 @@
       ...state.agencySettings,
       agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
       contactPhone: clientRow.phone || state.agencySettings.contactPhone,
-      contactEmail: clientRow.email || emailFallback,
+      contactEmail: normalizedEmail,
       reraNumber: clientRow.rera_number || state.agencySettings.reraNumber,
       officeAddress: clientRow.city ? `${clientRow.city}, Maharashtra` : state.agencySettings.officeAddress
     };
     localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
+
+    // Paying buyers must start clean with zero dummy leads/properties/deals/notifications
+    if (!isSuperAdmin) {
+      let prevEmail = '';
+      let cleanAlready = false;
+      try {
+        prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
+        cleanAlready = localStorage.getItem('brokerai.cleanStart') === 'true';
+      } catch {}
+      if (!cleanAlready || (prevEmail && prevEmail !== normalizedEmail)) {
+        clearWorkspaceToEmpty();
+      } else {
+        try {
+          localStorage.setItem('brokerai.cleanStart', 'true');
+          localStorage.setItem('brokerai.sampleDismissed', 'true');
+        } catch {}
+        state.notifications = [];
+      }
+      try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
+    }
 
     state.authStep = 'EMAIL';
     return { isSuperAdmin, planTier };
@@ -148,6 +294,8 @@
 
     // Fetch exact license & package row protected by Row-Level Security
     const clientRow = await fetchApprovedClientRow(normalized, session.access_token);
+    // Enforce global 2-device login limit on Supabase before granting workspace session
+    await registerClientDeviceSupabase(session.access_token, clientRow);
     return { session, clientRow };
   }
 
@@ -188,6 +336,7 @@
       if (!email) throw new Error('Unable to read verified email from Supabase session.');
 
       const clientRow = await fetchApprovedClientRow(email, accessToken);
+      await registerClientDeviceSupabase(accessToken, clientRow);
       const { isSuperAdmin } = hydrateApprovedClientSession({
         accessToken,
         refreshToken,
@@ -265,7 +414,31 @@
         render();
         return;
       }
-      const tier = (row.package_tier || 'pro').toLowerCase();
+      const tier = normalizePlanId(row.package_tier || 'starter');
+      lockedVerifiedPlan = tier;
+      lockedVerifiedRole = row.role || state.user.role || 'PRINCIPAL_BROKER';
+      lockedMaxDevices = row.role === 'SUPER_ADMIN' ? 10 : Math.max(1, Number(row.max_devices) || 2);
+
+      // Re-verify 2-device limit on every boot/reopen
+      try {
+        await registerClientDeviceSupabase(state.token, row);
+      } catch (devErr) {
+        localStorage.removeItem('brokerai.token');
+        localStorage.removeItem('brokerai.refreshToken');
+        localStorage.removeItem('brokerai.user');
+        localStorage.removeItem('brokerai.owner_auth');
+        lockedVerifiedPlan = null;
+        lockedVerifiedRole = null;
+        state.token = null;
+        state.user = null;
+        state.isOwnerAuthenticated = false;
+        state.authStep = 'EMAIL';
+        state.page = 'login';
+        window.location.hash = '#/login';
+        authView('login', devErr?.message || 'Maximum 2 device logins allowed.');
+        return;
+      }
+
       state.currentPlan = tier;
       state.isOwnerAuthenticated = row.role === 'SUPER_ADMIN';
       state.user = {
@@ -287,7 +460,15 @@
       localStorage.setItem('brokerai.user', JSON.stringify(state.user));
       localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
       if (state.isOwnerAuthenticated) localStorage.setItem('brokerai.owner_auth', 'true');
-      else localStorage.removeItem('brokerai.owner_auth');
+      else {
+        localStorage.removeItem('brokerai.owner_auth');
+        const prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
+        if (localStorage.getItem('brokerai.cleanStart') !== 'true' || (prevEmail && prevEmail !== email)) {
+          clearWorkspaceToEmpty();
+        }
+        localStorage.setItem('brokerai.lastAccountEmail', email);
+      }
+      if (typeof render === 'function') render();
     } catch (err) {
       if (err.status === 401 && state.refreshToken) {
         try {
@@ -759,6 +940,11 @@ const demoDocuments = [
     try {
       if (localStorage.getItem('brokerai.cleanStart') === 'true') return [];
     } catch {}
+    // Paying partner accounts (non-SUPER_ADMIN) must never see demo/dummy fallback rows
+    if (lockedVerifiedRole && lockedVerifiedRole !== 'SUPER_ADMIN') return [];
+    try {
+      if (state?.token && state?.user?.role !== 'SUPER_ADMIN') return [];
+    } catch {}
     return Array.isArray(demoFallback) ? JSON.parse(JSON.stringify(demoFallback)) : [];
   }
 
@@ -773,13 +959,16 @@ const demoDocuments = [
       localStorage.setItem('brokerai.cleanStart', 'true');
       localStorage.setItem('brokerai.sampleDismissed', 'true');
     } catch {}
-    state.leads = [];
-    state.properties = [];
-    state.documents = [];
-    state.visits = [];
-    state.deals = [];
-    state.commissions = [];
-    state.followUps = [];
+    if (typeof state !== 'undefined' && state) {
+      state.leads = [];
+      state.properties = [];
+      state.documents = [];
+      state.visits = [];
+      state.deals = [];
+      state.commissions = [];
+      state.followUps = [];
+      state.notifications = [];
+    }
   }
 
   function restoreSampleWorkspaceData() {
@@ -934,6 +1123,32 @@ const demoDocuments = [
 
   const initialUser = (storedToken && parsedUser) ? parsedUser : null;
 
+  if (initialUser) {
+    lockedVerifiedRole = initialUser.role || 'PRINCIPAL_BROKER';
+    lockedVerifiedPlan = normalizePlanId(initialUser.packageTier || (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.currentPlan')) || 'starter');
+    try {
+      const savedDevs = localStorage.getItem('brokerai.boundDevices');
+      if (savedDevs) {
+        const parsedDevs = JSON.parse(savedDevs);
+        if (Array.isArray(parsedDevs)) lockedVerifiedDevices = parsedDevs;
+      }
+    } catch {}
+    if (initialUser.role !== 'SUPER_ADMIN') {
+      try {
+        if (localStorage.getItem('brokerai.cleanStart') !== 'true') {
+          clearWorkspaceToEmpty();
+        }
+      } catch {}
+    }
+  }
+
+  const isCleanInitial = (() => {
+    try {
+      if (localStorage.getItem('brokerai.cleanStart') === 'true') return true;
+    } catch {}
+    return Boolean(initialUser && initialUser.role !== 'SUPER_ADMIN');
+  })();
+
   const initialHashRoute = (typeof window !== 'undefined' ? (window.location.hash || '').replace(/^#\/?/, '').split('?')[0] : '');
 
   const state = {
@@ -946,7 +1161,9 @@ const demoDocuments = [
     clientMode: (typeof localStorage !== 'undefined' && localStorage.getItem("brokerai.clientMode") === "true") || false,
     token: storedToken,
     refreshToken: storedRefreshToken,
-    currentPlan: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.currentPlan')) || 'starter',
+    currentPlan: (initialUser && initialUser.role !== 'SUPER_ADMIN')
+      ? lockedVerifiedPlan
+      : ((typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.currentPlan')) || 'starter'),
     user: initialUser,
     activeLicense: (typeof localStorage !== 'undefined' && JSON.parse(localStorage.getItem('brokerai.activeLicense') || 'null')) || null,
     page: storedToken ? (initialHashRoute || 'dashboard') : ((initialHashRoute === 'login' || initialHashRoute === 'auth' || initialHashRoute === 'auth/login') ? 'login' : 'home'),
@@ -954,14 +1171,14 @@ const demoDocuments = [
     propertiesViewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.propertiesViewMode')) || 'grid',
     followUpsViewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.followUpsViewMode')) || 'agenda',
     visitsViewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.visitsViewMode')) || 'agenda',
-    leads: getStoredLeads(),
-    properties: getStoredProperties(),
-    documents: getStoredDocuments(),
-    visits: getStoredVisits(),
-    deals: getStoredDeals(),
+    leads: isCleanInitial ? getStoredCollection('brokerai.leads', []) : getStoredLeads(),
+    properties: isCleanInitial ? getStoredCollection('brokerai.properties', []) : getStoredProperties(),
+    documents: isCleanInitial ? getStoredCollection('brokerai.documents', []) : getStoredDocuments(),
+    visits: isCleanInitial ? getStoredCollection(['brokerai.visits', 'brokerai.siteVisits'], []) : getStoredVisits(),
+    deals: isCleanInitial ? getStoredCollection('brokerai.deals', []) : getStoredDeals(),
     commissionsViewMode: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.commissionsViewMode')) || 'cards',
     commissionsCategory: 'ALL',
-    commissions: getStoredCommissions(),
+    commissions: isCleanInitial ? getStoredCollection('brokerai.commissions', []) : getStoredCommissions(),
     settingsTab: (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.settingsTab')) || 'AGENCY_RERA',
     agencySettings: (typeof localStorage !== 'undefined' && JSON.parse(localStorage.getItem('brokerai.agencySettings') || 'null')) || {
       agencyName: initialUser?.agencyName || 'BrokerAI Realty',
@@ -971,8 +1188,8 @@ const demoDocuments = [
       gstin: '27AABCB1234F1Z8',
       officeAddress: 'Hiranandani Estate, Thane West - 400607'
     },
-    followUps: getStoredFollowUps(),
-    notifications: [
+    followUps: isCleanInitial ? getStoredCollection(['brokerai.followups', 'brokerai.followUps'], []) : getStoredFollowUps(),
+    notifications: isCleanInitial ? [] : [
       {
         id: 'n1',
         type: 'OVERDUE',
@@ -1089,10 +1306,13 @@ const demoDocuments = [
   }
 
   function getPlanCapabilities(planId) {
+    const isLockedClient = (lockedVerifiedRole && lockedVerifiedRole !== 'SUPER_ADMIN')
+      || (typeof state !== 'undefined' && state?.token && state?.user && state.user.role !== 'SUPER_ADMIN');
     const userPlan = (typeof state !== 'undefined' && state?.user?.packageTier);
-    const active = planId || (typeof state !== 'undefined' && state && (state.currentPlan || userPlan)) || 'agency';
-    const raw = String(active).toLowerCase().trim();
-    const pid = (raw.includes('solo') || raw.includes('starter')) ? 'starter' : ((raw.includes('agency') || raw.includes('elite')) ? 'agency' : 'pro');
+    const active = isLockedClient
+      ? (lockedVerifiedPlan || userPlan || 'starter')
+      : (planId || (typeof state !== 'undefined' && state && (state.currentPlan || userPlan)) || 'starter');
+    const pid = normalizePlanId(active);
 
     if (pid === 'starter') {
       return {
@@ -1444,13 +1664,21 @@ const demoDocuments = [
       }
     ];
 
+    const boundCount = Math.max(1, lockedVerifiedDevices.length || (state.token ? 1 : 0));
+    const maxDevs = state.user?.role === 'SUPER_ADMIN' ? 'Unlimited' : lockedMaxDevices;
+
     modal.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #edf2f7;padding-bottom:14px;margin-bottom:16px;">
         <div>
-          <h2 style="font-size:18px;font-weight:800;color:#0f172a;margin:0 0 2px;">Subscription Plan Details</h2>
-          <p style="font-size:12.5px;color:#64748b;margin:0;">Assigned packages and capabilities. Upgrades are assigned by Platform Owner.</p>
+          <h2 style="font-size:18px;font-weight:800;color:#0f172a;margin:0 0 2px;">Assigned Package &amp; Device Quotas</h2>
+          <p style="font-size:12.5px;color:#64748b;margin:0;">Active tier &amp; security limits are locked to your verified license. Contact Admin to upgrade.</p>
         </div>
         <button class="close" id="close-plan-sim-btn" style="font-size:20px;border:0;background:none;cursor:pointer;color:#94a3b8;padding:4px;">✕</button>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:10px 14px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12.5px;">
+        <span>🔐 <strong>Authorized Devices:</strong> ${boundCount} / ${maxDevs} active logins</span>
+        <span style="color:#475569;">Sign out on old device to swap slots</span>
       </div>
 
       <div style="display:grid;gap:12px;margin-bottom:18px;">
@@ -1539,353 +1767,9 @@ const demoDocuments = [
   };
 
 
-  // --- VIP LICENSE MANAGEMENT & DEVICE BINDING ENGINE ---
-  const getDeviceSignature = () => {
-    try {
-      let sig = localStorage.getItem('brokerai.deviceSignature');
-      if (!sig) {
-        sig = 'dev-' + Math.random().toString(36).substring(2, 8) + '-' + Date.now().toString(36);
-        localStorage.setItem('brokerai.deviceSignature', sig);
-      }
-      return sig;
-    } catch (e) {
-      return 'dev-standard';
-    }
-  };
-
-  const defaultRegisteredLicenses = [
-    {
-      key: 'VIP-DEMO-2026',
-      ownerName: 'Aarav Mehta',
-      agencyName: 'Mehta Prime Realty',
-      phone: '+91 98200 12345',
-      reraNumber: 'A51700012345',
-      city: 'Thane West',
-      plan: 'AGENCY_PRO',
-      expiresAt: '2027-12-31',
-      status: 'ACTIVE',
-      boundDevice: null
-    },
-    {
-      key: 'MASTER-ADMIN-2026',
-      ownerName: 'Mohak Vaswani',
-      agencyName: 'BrokerAI Headquarters',
-      phone: '+91 98200 00000',
-      reraNumber: 'A51700099999',
-      city: 'Mumbai MMR',
-      plan: 'MASTER_ADMIN',
-      expiresAt: '2030-12-31',
-      status: 'ACTIVE',
-      boundDevice: null
-    },
-    {
-      key: 'VIP-ROYAL-9820',
-      ownerName: 'Rajesh Sharma',
-      agencyName: 'Royal Realtors Mumbai',
-      phone: '+91 98200 12345',
-      reraNumber: 'A51700088990',
-      city: 'Thane West',
-      plan: 'AGENCY_PRO',
-      expiresAt: '2027-09-01',
-      status: 'ACTIVE',
-      boundDevice: null
-    }
-  ];
-
-  const getStoredLicenses = () => {
-    try {
-      const saved = localStorage.getItem('brokerai.registeredLicenses');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length) return parsed;
-      }
-    } catch (e) {}
-    return defaultRegisteredLicenses;
-  };
-
-  const saveStoredLicenses = (licenses) => {
-    try {
-      localStorage.setItem('brokerai.registeredLicenses', JSON.stringify(licenses));
-    } catch (e) {}
-  };
-
-  const verifyLicenseKey = (rawKey) => {
-    if (!rawKey) return null;
-    const cleanKey = rawKey.trim().toUpperCase();
-    const licenses = getStoredLicenses();
-    const match = licenses.find(l => l.key.toUpperCase() === cleanKey || (l.phone && l.phone.replace(/[^0-9]/g, '').slice(-10) === cleanKey.replace(/[^0-9]/g, '').slice(-10)));
-    if (match) return match;
-
-    // Support dynamic signed VIP license keys
-    if (cleanKey.startsWith('VIP-') || cleanKey.startsWith('BK-') || cleanKey.startsWith('PRO-')) {
-      return {
-        key: cleanKey,
-        ownerName: 'Licensed Realtor',
-        agencyName: 'Elite Realty Partners',
-        phone: '+91 98200 12345',
-        reraNumber: 'A51700012345',
-        city: 'Thane West',
-        plan: 'AGENCY_PRO',
-        expiresAt: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-        status: 'ACTIVE',
-        boundDevice: null
-      };
-    }
-    return null;
-  };
-
-  const activateLicenseOnDevice = (license, customDetails = {}) => {
-    const devSig = getDeviceSignature();
-    const licenses = getStoredLicenses();
-    const idx = licenses.findIndex(l => l.key === license.key);
-
-    const merged = {
-      ...license,
-      ...customDetails,
-      boundDevice: devSig,
-      activatedAt: new Date().toISOString()
-    };
-
-    if (idx !== -1) {
-      licenses[idx] = merged;
-    } else {
-      licenses.unshift(merged);
-    }
-    saveStoredLicenses(licenses);
-
-    let normalizedPlan = 'agency';
-    const rawPlan = (merged.plan || '').toUpperCase();
-    if (rawPlan.includes('STARTER') || rawPlan === 'SOLO_STARTER') {
-      normalizedPlan = 'starter';
-    } else if (rawPlan.includes('SOLO') || rawPlan.includes('PRO_CLOSER') || rawPlan === 'PRO') {
-      normalizedPlan = 'pro';
-    } else {
-      normalizedPlan = 'agency';
-    }
-    state.currentPlan = normalizedPlan;
-
-    state.activeLicense = merged;
-    state.token = 'vip-token-' + merged.key;
-    state.demo = merged.key === 'VIP-DEMO-2026';
-    state.user = {
-      fullName: merged.ownerName || 'Verified Broker',
-      phone: merged.phone || '+91 98200 12345',
-      email: `${(merged.ownerName || 'broker').toLowerCase().replace(/[^a-z0-9]/g, '')}@${(merged.agencyName || 'brokerai').toLowerCase().replace(/[^a-z0-9]/g, '')}.in`,
-      role: merged.plan === 'MASTER_ADMIN' ? 'SUPER_ADMIN' : 'BROKER_ADMIN'
-    };
-    state.agencySettings = {
-      ...defaultAgencySettings,
-      agencyName: merged.agencyName || 'BrokerAI Agency',
-      ownerName: merged.ownerName || 'Verified Broker',
-      ownerPhone: merged.phone || '+91 98200 12345',
-      reraNumber: merged.reraNumber || 'A51700012345',
-      officeAddress: `${merged.city || 'Thane West'}, Maharashtra`
-    };
-
-    localStorage.setItem('brokerai.token', state.token);
-    localStorage.setItem('brokerai.currentPlan', normalizedPlan);
-    localStorage.setItem('brokerai.activeLicense', JSON.stringify(merged));
-    localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-    localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
-    localStorage.setItem('brokerai.demo', String(state.demo));
-
-    logAuditEvent(`👑 VIP License "${merged.key}" activated for ${merged.ownerName} (${merged.agencyName}) on ${detectDevice()}`);
-    return merged;
-  };
-
-  const checkUrlAutoActivation = () => {
-    try {
-      const search = window.location.search || '';
-      const hash = window.location.hash || '';
-      const fullQuery = search.slice(1) + '&' + (hash.includes('?') ? hash.split('?')[1] : '');
-      const params = new URLSearchParams(fullQuery);
-
-      const licenseKey = params.get('license') || params.get('key') || params.get('pass');
-      if (licenseKey) {
-        const clientName = params.get('name') || params.get('client') || 'Licensed Realtor';
-        const agencyName = params.get('agency') || 'Exclusive Realty Workspace';
-        const phone = params.get('phone') || '+91 98200 12345';
-        const rera = params.get('rera') || 'A51700012345';
-        const city = params.get('city') || 'Thane West';
-        const plan = params.get('plan') || 'AGENCY_PRO';
-
-        let license = verifyLicenseKey(licenseKey);
-        if (!license) {
-          license = {
-            key: licenseKey.toUpperCase(),
-            ownerName: clientName,
-            agencyName: agencyName,
-            phone: phone,
-            reraNumber: rera,
-            city: city,
-            plan: plan,
-            expiresAt: new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10),
-            status: 'ACTIVE',
-            boundDevice: null
-          };
-        }
-
-        activateLicenseOnDevice(license, {
-          ownerName: clientName !== 'Licensed Realtor' ? clientName : license.ownerName,
-          agencyName: agencyName !== 'Exclusive Realty Workspace' ? agencyName : license.agencyName,
-          phone: phone !== '+91 98200 12345' ? phone : license.phone,
-          reraNumber: rera !== 'A51700012345' ? rera : license.reraNumber,
-          city: city !== 'Thane West' ? city : license.city,
-          plan: plan
-        });
-
-        if (window.history && window.history.replaceState) {
-          window.history.replaceState({}, document.title, window.location.pathname + '#/dashboard');
-        }
-        showToast(`🎉 Welcome, ${state.user.fullName}! Your ${state.agencySettings.agencyName} workspace is unlocked.`, 'success', 4000);
-        return true;
-      }
-    } catch (e) {
-      console.warn('URL auto-activation check:', e);
-    }
-    return false;
-  };
-
-  function login() {
-    const isAutoActivated = checkUrlAutoActivation();
-    if (isAutoActivated) {
-      location.hash = '#/dashboard';
-      return render();
-    }
-
-    const salesPhone = getSupabaseConfig().adminWhatsApp;
-    const waPurchaseMsg = encodeURIComponent(
-      'Hi BrokerAI! I want to purchase the VIP BrokerAI License via UPI. Please share pricing and QR code.'
-    );
-    const waPurchaseUrl = `https://wa.me/${salesPhone}?text=${waPurchaseMsg}`;
-
-    app.innerHTML = `
-      <div class="vip-gate-screen">
-        <div class="vip-gate-card">
-          <div style="font-size:40px;margin-bottom:6px;">👑</div>
-          <div class="vip-badge-pill">
-            <span>🔒</span>
-            <span>EXCLUSIVELY LICENSED OS</span>
-          </div>
-
-          <h1 class="vip-gate-title">BrokerAI Platinum</h1>
-          <p class="vip-gate-subtitle">Institutional Real Estate Cockpit & Closing Engine for Licensed Brokers</p>
-
-          <form id="vip-activate-form" style="margin-bottom:14px;">
-            <div id="vip-login-notice" style="margin-bottom:12px;"></div>
-
-            <div class="vip-input-group">
-              <label class="vip-input-label">Enter VIP License Code or Phone *</label>
-              <input 
-                class="vip-input" 
-                id="vip-license-code" 
-                name="licenseKey" 
-                type="text" 
-                placeholder="e.g. VIP-ROYAL-9820" 
-                autocomplete="off"
-                required 
-              />
-            </div>
-
-            <button type="submit" class="vip-btn-unlock" id="vip-unlock-btn">
-              <span>🚀 Unlock My Private Workspace</span>
-            </button>
-          </form>
-
-          <!-- WHATSAPP UPI SALES BOX -->
-          <div class="vip-upi-card">
-            <div class="vip-upi-head">
-              <span>⚡</span>
-              <span>Need a License? Instant UPI Activation</span>
-            </div>
-            <div class="vip-upi-desc">
-              Get your dedicated agency branding, MahaRERA token receipts, and 1-tap WhatsApp parser delivered to your phone in 2 mins.
-            </div>
-            <a href="${waPurchaseUrl}" target="_blank" class="vip-btn-wa-buy" style="text-decoration:none;">
-              ${svgIcon('whatsapp', 18)}
-              <span>Buy VIP License via WhatsApp (UPI)</span>
-            </a>
-          </div>
-
-          <!-- FOOTER ACTIONS -->
-          <div class="vip-footer-links">
-            <button class="vip-link-btn" id="vip-eval-demo-btn">
-              🔑 Try 1-Click Evaluation Demo
-            </button>
-            
-          </div>
-        </div>
-      </div>
-    `;
-
-    if (document.querySelector('#vip-activate-form')) document.querySelector('#vip-activate-form').onsubmit = (e) => {
-      e.preventDefault();
-      const codeInput = document.querySelector('#vip-license-code');
-      const val = (codeInput?.value || '').trim();
-      const notice = document.querySelector('#vip-login-notice');
-
-      if (!val) {
-        if (notice) notice.innerHTML = '<div class="notice error">Please enter a valid License Code or Registered Phone.</div>';
-        return;
-      }
-
-      const license = verifyLicenseKey(val);
-      if (license) {
-        activateLicenseOnDevice(license);
-        showToast(`✓ Welcome ${state.user.fullName}! Workspace unlocked on this device.`, 'success');
-        location.hash = '#/dashboard';
-        render();
-      } else {
-        if (notice) {
-          notice.innerHTML = `
-            <div class="notice error" style="text-align:left;font-size:12px;">
-              <strong>Invalid License Key / Phone.</strong><br/>
-              If you haven't purchased yet, tap <em>"Buy VIP License via WhatsApp"</em> below for instant QR code activation.
-            </div>
-          `;
-        }
-      }
-    };
-
-    if (document.querySelector('#vip-eval-demo-btn')) document.querySelector('#vip-eval-demo-btn').onclick = () => {
-      const demoLic = verifyLicenseKey('VIP-DEMO-2026');
-      activateLicenseOnDevice(demoLic);
-      showToast('🚀 Evaluation Demo Mode active! Enjoy full features.', 'success');
-      location.hash = '#/dashboard';
-      render();
-    };
-
-    if (document.querySelector('#vip-master-admin-btn')) document.querySelector('#vip-master-admin-btn').onclick = () => {
-      const pass = prompt('Enter Master Super-Admin Passcode:');
-      if (pass === 'mohak123') {
-        const adminLic = verifyLicenseKey('MASTER-ADMIN-2026') || {
-          key: 'MASTER-ADMIN-2026',
-          ownerName: 'Mohak Vaswani',
-          agencyName: 'BrokerAI Platform HQ',
-          phone: '+91 98200 00000',
-          reraNumber: 'A51700099999',
-          city: 'Thane / Mumbai',
-          plan: 'MASTER_ADMIN',
-          status: 'ACTIVE'
-        };
-        activateLicenseOnDevice(adminLic, { ownerName: 'Mohak Vaswani', agencyName: 'BrokerAI Platform HQ' });
-        
-          state.isOwnerAuthenticated = true;
-          try {
-            localStorage.setItem('brokerai.owner_auth', 'true');
-            state.user = { fullName: 'Mohak Vaswani', role: 'SUPER_ADMIN', email: 'mohakvaswani7@gmail.com', phone: '+91 75062 15806' };
-            localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-          } catch (e) {}
-
-        localStorage.setItem('brokerai.user', JSON.stringify(state.user));
-        showToast('👑 Master Super-Admin Mohak Vaswani logged in!', 'success');
-        location.hash = '#/super-admin';
-        render();
-      } else if (pass) {
-        alert('Unauthorized master passcode.');
-      }
-    };
-  }
+  // URL license auto-activation & legacy demo VIP login are permanently disabled in favor of Invite-Only Supabase Auth
+  const checkUrlAutoActivation = () => false;
+  function login() { return authView('login'); }
 
   const unreadNotifCount = () => (state.notifications || []).filter(n => !n.read).length;
 
@@ -4028,8 +3912,9 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     const dealsList = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
     const followUpsList = (state.followUps && state.followUps.length) ? state.followUps : getStoredFollowUps();
 
+    const isOwner = state.user?.role === 'SUPER_ADMIN';
     const isCleanMode = typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.cleanStart') === 'true';
-    const hasUntouchedSampleBanner = !isCleanMode && typeof localStorage !== 'undefined' && !localStorage.getItem('brokerai.leads') && localStorage.getItem('brokerai.sampleDismissed') !== 'true';
+    const hasUntouchedSampleBanner = isOwner && !isCleanMode && typeof localStorage !== 'undefined' && !localStorage.getItem('brokerai.leads') && localStorage.getItem('brokerai.sampleDismissed') !== 'true';
 
     const topOpportunities = (leadsList && leadsList.length) ? leadsList.slice(0, 3) : [];
     const displayTasks = (followUpsList && followUpsList.length) ? followUpsList.slice(0, 4) : [];
@@ -4394,7 +4279,12 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     document.querySelectorAll('[data-dash-chat]').forEach(b => {
       b.onclick = () => {
         const lead = leadsList.find(l => String(l.id) === String(b.dataset.dashChat)) || leadsList[0];
-        const prop = propsList[0] || demoProperties[0];
+        const prop = propsList[0];
+        if (!prop) {
+          showToast('Add a property to your stock first to send a WhatsApp pitch.', 'info');
+          propertyDrawer();
+          return;
+        }
         whatsAppDispatcherModal(prop, lead);
       };
     });
@@ -8353,6 +8243,12 @@ Best regards,
   }
 
   async function reportsView() {
+    const caps = getPlanCapabilities();
+    if (caps.planId === 'starter' || !caps.teamLeaderboard) {
+      mountView(planUpgradeWall('Pro Closer', 'Reports & Closer Analytics'), 'Reports — Upgrade Required', 'reports');
+      bindShell();
+      return;
+    }
     app.innerHTML = layout(`
       <!-- HEADER -->
       <div class="page-head" style="margin-bottom:20px;">
@@ -10708,15 +10604,23 @@ Password: *${pass}*
     const fabWa = document.querySelector('#fab-action-wa');
     if (fabWa) fabWa.onclick = () => { if (fabSheet) fabSheet.style.display = 'none'; if (typeof magicWhatsAppParserModal === 'function') magicWhatsAppParserModal(); };
 
-    // Signout Handlers
-    const handleSignOut = () => {
+    // Signout Handlers (releases active device slot on Supabase cleanly)
+    const handleSignOut = async () => {
+      const tokenToRevoke = state.token;
+      try {
+        await unregisterClientDeviceSupabase(tokenToRevoke);
+      } catch {}
       try {
         localStorage.removeItem('brokerai.token');
         localStorage.removeItem('brokerai.refreshToken');
         localStorage.removeItem('brokerai.user');
         localStorage.removeItem('brokerai.demo');
         localStorage.removeItem('brokerai.owner_auth');
+        localStorage.removeItem('brokerai.boundDevices');
       } catch (e) {}
+      lockedVerifiedPlan = null;
+      lockedVerifiedRole = null;
+      lockedVerifiedDevices = [];
       state.token = null;
       state.refreshToken = null;
       state.user = null;
@@ -13349,10 +13253,14 @@ Password: *${pass}*
               </button>
             </div>
 
-            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));gap:12px;background:#f8fafc;padding:16px;border-radius:12px;border:1px solid #e2e8f0;margin-bottom:16px;">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));gap:12px;background:#f8fafc;padding:16px;border-radius:12px;border:1px solid #e2e8f0;margin-bottom:16px;">
               <div>
                 <div style="font-size:11.5px;color:#64748b;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Active Device Session</div>
                 <div style="font-size:13.5px;font-weight:800;color:#0f172a;" id="sync-active-device">${esc(state.user?.fullName || 'Partner')} · ${esc(state.agencySettings?.agencyName || state.user?.agencyName || 'ReBrokerAI')}</div>
+              </div>
+              <div>
+                <div style="font-size:11.5px;color:#64748b;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Bound Devices (Max ${state.user?.role === 'SUPER_ADMIN' ? '∞' : lockedMaxDevices})</div>
+                <div style="font-size:13.5px;font-weight:800;color:#0f172a;" id="sync-device-quota">${Math.max(1, lockedVerifiedDevices.length || (state.token ? 1 : 0))} / ${state.user?.role === 'SUPER_ADMIN' ? '∞' : lockedMaxDevices} Active</div>
               </div>
               <div>
                 <div style="font-size:11.5px;color:#64748b;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Cloud Sync Protocol</div>
@@ -13423,19 +13331,24 @@ Password: *${pass}*
 
           <!-- SECTION 3: STORAGE & WORKSPACE RESET -->
           <section class="settings-group-card">
-            <h3 class="settings-group-title">🧹 Workspace Data &amp; App Cache</h3>
-            <p class="settings-group-desc">Clear pre-loaded sample records to start clean with real clients, restore samples anytime, or refresh cached app files—without signing you out.</p>
+            <h3 class="settings-group-title">🧹 Workspace Data, Device Slot &amp; App Cache</h3>
+            <p class="settings-group-desc">Release this device login slot, clear CRM workspace records, or refresh cached app files safely.</p>
 
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px;">
+              <button type="button" class="button secondary" id="sync-release-device-btn" style="font-weight:700;">
+                🔓 Sign Out &amp; Release This Device
+              </button>
               <button type="button" class="button primary" id="start-clean-workspace-btn" style="background:#0f172a;border-color:#0f172a;font-weight:700;">
-                ✨ Start Clean (Clear Sample Data)
+                🧹 Clear Workspace Records
               </button>
               <button type="button" class="button secondary" id="clear-pwa-cache-btn" style="font-weight:700;">
-                🧹 Refresh App Cache
+                🔄 Refresh App Cache
               </button>
-              <button type="button" class="button secondary" id="reset-clean-demo-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;font-weight:700;">
-                ↺ Reload Sample Dataset
-              </button>
+              ${state.user?.role === 'SUPER_ADMIN' ? `
+                <button type="button" class="button secondary" id="reset-clean-demo-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;font-weight:700;">
+                  ↺ Reload Sample Dataset
+                </button>
+              ` : ''}
             </div>
           </section>
         </div>
@@ -13531,8 +13444,17 @@ Password: *${pass}*
           forceSyncBtn.textContent = '🔄 Force Sync Now';
           const timeEl = document.querySelector('#sync-last-time');
           if (timeEl) timeEl.textContent = 'Just now (Synced)';
-          showToast('✓ Cloud database synchronized successfully! All 7 properties, leads, and documents up to date.', 'success');
+          showToast(`✓ Workspace synchronized (${(state.properties || []).length} properties, ${(state.leads || []).length} leads).`, 'success');
         }, 600);
+      };
+    }
+
+    const releaseDeviceBtn = document.querySelector('#sync-release-device-btn');
+    if (releaseDeviceBtn) {
+      releaseDeviceBtn.onclick = () => {
+        if (confirm('Sign out from this browser and free its slot for another device?')) {
+          if (typeof window.handleSignOut === 'function') window.handleSignOut();
+        }
       };
     }
 
@@ -13540,14 +13462,14 @@ Password: *${pass}*
     if (exportBackupBtn) {
       exportBackupBtn.onclick = () => {
         const backupData = {
-          version: 'BrokerAI-v81',
+          version: 'BrokerAI-v191',
           exportedAt: new Date().toISOString(),
           agencySettings: state.agencySettings || defaultAgencySettings,
-          properties: state.properties || (typeof demoProperties !== 'undefined' ? demoProperties : []),
-          leads: state.leads || (typeof demoLeads !== 'undefined' ? demoLeads : []),
-          siteVisits: state.siteVisits || (typeof demoSiteVisits !== 'undefined' ? demoSiteVisits : []),
-          followUps: state.followUps || (typeof demoFollowUps !== 'undefined' ? demoFollowUps : []),
-          deals: state.deals || (typeof demoDeals !== 'undefined' ? demoDeals : []),
+          properties: state.properties || [],
+          leads: state.leads || [],
+          siteVisits: state.visits || [],
+          followUps: state.followUps || [],
+          deals: state.deals || [],
           documents: state.documents || []
         };
         const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
@@ -15863,21 +15785,7 @@ Best regards,
   };
 
   // --- MASTER TELEMETRY & SESSION AUDIT ENGINE ---
-  const detectDevice = () => {
-    const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
-    let os = 'Windows PC 💻';
-    if (/Android/i.test(ua)) os = 'Android Phone 📱';
-    else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iPhone / iOS 🍏';
-    else if (/Macintosh|Mac OS X/i.test(ua)) os = 'MacBook / macOS 🖥️';
-    else if (/Linux/i.test(ua)) os = 'Linux OS 🐧';
-
-    let browser = 'Chrome';
-    if (/Safari/i.test(ua) && !/Chrome/i.test(ua)) browser = 'Safari';
-    else if (/Edg/i.test(ua)) browser = 'Edge';
-    else if (/Firefox/i.test(ua)) browser = 'Firefox';
-
-    return `${os} · ${browser}`;
-  };
+  // (detectDevice hoisted near Supabase auth helpers)
 
   const getInitialMasterSessions = () => [
     {
@@ -16140,8 +16048,56 @@ Best regards,
     if (modal.querySelector('#got-it-audit-btn')) modal.querySelector('#got-it-audit-btn').onclick = close;
   }
 
+  async function updateSupabaseClientField(email, patchBody) {
+    const { configured } = getSupabaseConfig();
+    const normEmail = String(email || '').trim().toLowerCase();
+    if (!configured || !state?.token || !state?.isOwnerAuthenticated || !normEmail) return false;
+    try {
+      await supabaseRequest(`/rest/v1/approved_clients?email=eq.${encodeURIComponent(normEmail)}`, {
+        method: 'PATCH',
+        bearerToken: state.token,
+        prefer: 'return=representation',
+        body: patchBody
+      });
+      return true;
+    } catch (e) {
+      console.warn('Supabase client update failed:', e?.message || e);
+      return false;
+    }
+  }
+
   async function superAdminView() {
     let agencies = getStoredAgencies();
+    const { configured: sbReady } = getSupabaseConfig();
+    if (sbReady && state?.token && state?.isOwnerAuthenticated) {
+      try {
+        const remoteRows = await supabaseRequest('/rest/v1/approved_clients?select=*&order=created_at.desc', {
+          method: 'GET',
+          bearerToken: state.token
+        });
+        if (Array.isArray(remoteRows) && remoteRows.length) {
+          agencies = remoteRows.map(r => ({
+            id: r.id || ('sb-' + r.email),
+            agencyName: r.agency_name || 'ReBrokerAI Partner',
+            ownerName: r.owner_name || 'Partner Broker',
+            phone: r.phone || '',
+            email: r.email || '',
+            reraNumber: r.rera_number || 'A51700012345',
+            city: r.city || 'Thane / Mumbai MMR',
+            plan: r.package_tier || 'pro',
+            role: r.role || 'PRINCIPAL_BROKER',
+            monthlyFee: r.package_tier === 'agency' ? 3000 : (r.package_tier === 'starter' ? 600 : 1200),
+            status: r.status || 'ACTIVE',
+            maxDevices: r.max_devices || 2,
+            activeDevices: Array.isArray(r.active_devices) ? r.active_devices : [],
+            joinedDate: r.created_at ? String(r.created_at).slice(0, 10) : '',
+            expiresAt: r.expires_at || ''
+          }));
+        }
+      } catch (e) {
+        console.warn('Supabase client list fallback:', e?.message || e);
+      }
+    }
     let sessions = getStoredSessions();
 
     let superAdminFilter = 'ALL';
@@ -16318,6 +16274,7 @@ Best regards,
                 <th>WhatsApp Contact</th>
                 <th>City & MahaRERA</th>
                 <th style="min-width:180px;">Assigned Package (Owner Control)</th>
+                <th>Devices (Max 2)</th>
                 <th>Status</th>
                 <th>Joined / Expires</th>
                 <th style="text-align:right;">Actions</th>
@@ -16332,6 +16289,8 @@ Best regards,
                 const planBorder = pCode === 'agency' ? '#f0abfc' : (pCode === 'pro' ? '#bfdbfe' : '#cbd5e1');
 
                 const isPaid = a.status === 'ACTIVE';
+                const devList = Array.isArray(a.activeDevices) ? a.activeDevices : [];
+                const devLimit = a.role === 'SUPER_ADMIN' ? '∞' : (a.maxDevices || 2);
 
                 return `
                   <tr>
@@ -16356,6 +16315,14 @@ Best regards,
                         <option value="pro" ${pCode === 'pro' ? 'selected' : ''}>⚡ Pro Closer (₹1,200/mo · 3 Seats)</option>
                         <option value="agency" ${pCode === 'agency' ? 'selected' : ''}>💎 Agency Elite (₹3,000/mo · 20 Seats)</option>
                       </select>
+                    </td>
+                    <td>
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="badge" style="font-size:11.5px;font-weight:800;background:${devList.length >= 2 && a.role !== 'SUPER_ADMIN' ? '#fef2f2' : '#f1f5f9'};color:${devList.length >= 2 && a.role !== 'SUPER_ADMIN' ? '#b91c1c' : '#334155'};">
+                          📱 ${devList.length} / ${devLimit}
+                        </span>
+                        ${a.email ? `<button type="button" class="button secondary" data-admin-reset-devices="${a.id}" style="padding:3px 7px;font-size:11px;" title="Clear active devices for this client">Reset</button>` : ''}
+                      </div>
                     </td>
                     <td>
                       <button class="stage" data-admin-toggle-status="${a.id}" style="cursor:pointer;border:none;font-weight:750;background:${isPaid ? '#ecfdf5' : '#fef2f2'};color:${isPaid ? '#047857' : '#b91c1c'};" title="Click to toggle status">
@@ -16390,9 +16357,9 @@ Best regards,
       const addBtn = document.querySelector('#btn-add-agent-pkg');
       if (addBtn) addBtn.onclick = () => promptGrantPackageModal();
 
-      // Change Plan directly from table
+      // Change Plan directly from table (persists to Supabase + localStorage)
       container.querySelectorAll('[data-change-agent-plan]').forEach(sel => {
-        sel.onchange = () => {
+        sel.onchange = async () => {
           const tenantId = sel.dataset.changeAgentPlan;
           const newPlan = sel.value;
           const target = agencies.find(x => x.id === tenantId);
@@ -16400,10 +16367,26 @@ Best regards,
             target.plan = newPlan;
             target.monthlyFee = (newPlan === 'agency' ? 3000 : (newPlan === 'pro' ? 1200 : 600));
             localStorage.setItem('brokerai.masterAgencies', JSON.stringify(agencies));
-            
+            if (target.email) await updateSupabaseClientField(target.email, { package_tier: newPlan });
+
             const planLabel = newPlan === 'agency' ? 'Agency Elite (₹3,000)' : (newPlan === 'pro' ? 'Pro Closer (₹1,200)' : 'Starter Solo (₹600)');
             logAuditEvent(`👑 Owner granted ${planLabel} package to ${target.ownerName} (${target.agencyName})`);
             showToast(`✓ Granted ${planLabel} to ${target.ownerName}!`, 'success');
+            superAdminView();
+          }
+        };
+      });
+
+      // Reset Bound Devices (clears 2-device limit cleanly on Supabase)
+      container.querySelectorAll('[data-admin-reset-devices]').forEach(btn => {
+        btn.onclick = async () => {
+          const tenantId = btn.dataset.adminResetDevices;
+          const target = agencies.find(x => x.id === tenantId);
+          if (target && target.email) {
+            const ok = await updateSupabaseClientField(target.email, { active_devices: [] });
+            target.activeDevices = [];
+            logAuditEvent(`📱 Owner reset active devices for ${target.agencyName} (${target.email})`);
+            showToast(ok ? `✓ Reset active devices (0 / ${target.maxDevices || 2}) for ${target.agencyName}!` : '⚠️ Could not sync device reset to Supabase.', ok ? 'success' : 'error');
             superAdminView();
           }
         };
@@ -16417,21 +16400,22 @@ Best regards,
           if (target) {
             const pCode = (target.plan || 'pro').toLowerCase().includes('agency') ? 'Agency Elite (₹3,000/mo)' : ((target.plan || '').toLowerCase().includes('starter') ? 'Starter Solo (₹600/mo)' : 'Pro Closer (₹1,200/mo)');
             const hostOrigin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://www.rebrokerai.in';
-            const waText = `Hello ${target.ownerName} Ji!%0A%0AYour *BrokerAI ${pCode}* workspace for *${target.agencyName}* is active and ready.%0A%0A🔑 *Direct Secure Login Link:*%0A${hostOrigin}/%0A%0A📱 *Login Mobile:* ${target.phone}%0A⚡ *Method:* Enter your mobile number to receive instant 6-digit OTP verification code.%0A%0AIncludes your live inventory, AI matching, MahaRERA token receipts, and WhatsApp pitch generator.`;
-            const waUrl = `https://api.whatsapp.com/send?phone=${target.phone.replace(/[^0-9]/g, '')}&text=${waText}`;
-            logAuditEvent(`📲 Sent Branded OTP Access Link to ${target.agencyName} (${target.phone})`);
+            const waText = `Hello ${target.ownerName} Ji!%0A%0AYour *ReBrokerAI ${pCode}* workspace for *${target.agencyName}* is active and ready (Up to ${target.maxDevices || 2} authorized devices).%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${target.email || ''}%0A⚡ *How to Sign In:* Enter your authorized email above, then click the private Log In link sent to your inbox (or enter 6-digit OTP).`;
+            const waUrl = `https://api.whatsapp.com/send?phone=${(target.phone || '').replace(/[^0-9]/g, '')}&text=${waText}`;
+            logAuditEvent(`📲 Sent Branded Login Pass to ${target.agencyName} (${target.email || target.phone})`);
             window.open(waUrl, '_blank');
           }
         };
       });
 
-      // Impersonate / Preview As Agent
+      // Impersonate / Preview As Agent (only available to verified Super Admin)
       container.querySelectorAll('[data-admin-impersonate]').forEach(btn => {
         btn.onclick = () => {
           const tenantId = btn.dataset.adminImpersonate;
           const target = agencies.find(x => x.id === tenantId);
           if (target) {
-            const pCode = (target.plan || 'pro').toLowerCase().includes('agency') ? 'agency' : ((target.plan || '').toLowerCase().includes('starter') ? 'starter' : 'pro');
+            const pCode = normalizePlanId(target.plan || 'pro');
+            lockedVerifiedPlan = pCode;
             state.currentPlan = pCode;
             localStorage.setItem('brokerai.currentPlan', pCode);
             state.user = {
@@ -16439,7 +16423,8 @@ Best regards,
               role: 'PRINCIPAL_BROKER',
               phone: target.phone,
               email: target.email || 'broker@agency.in',
-              agencyName: target.agencyName
+              agencyName: target.agencyName,
+              packageTier: pCode
             };
             localStorage.setItem('brokerai.user', JSON.stringify(state.user));
             state.agencySettings = {
@@ -16457,14 +16442,15 @@ Best regards,
         };
       });
 
-      // Toggle Status
+      // Toggle Status (persists to Supabase + localStorage)
       container.querySelectorAll('[data-admin-toggle-status]').forEach(btn => {
-        btn.onclick = () => {
+        btn.onclick = async () => {
           const tenantId = btn.dataset.adminToggleStatus;
           const target = agencies.find(x => x.id === tenantId);
           if (target) {
             target.status = target.status === 'ACTIVE' ? 'PAYMENT_DUE' : 'ACTIVE';
             localStorage.setItem('brokerai.masterAgencies', JSON.stringify(agencies));
+            if (target.email) await updateSupabaseClientField(target.email, { status: target.status });
             logAuditEvent(`⚙️ Toggled subscription status of ${target.agencyName} to ${target.status}`);
             showToast(`✓ Agency "${target.agencyName}" is now ${target.status}!`, 'success');
             superAdminView();
@@ -16841,7 +16827,17 @@ Best regards,
     if (!app) return;
     if (isRendering) return;
     isRendering = true;
-    state.currentPlan = localStorage.getItem('brokerai.currentPlan') || state.currentPlan || 'starter';
+    // Authoritative server plan lock for non-SUPER_ADMIN clients
+    if (lockedVerifiedRole && lockedVerifiedRole !== 'SUPER_ADMIN' && lockedVerifiedPlan) {
+      state.currentPlan = lockedVerifiedPlan;
+      try { localStorage.setItem('brokerai.currentPlan', lockedVerifiedPlan); } catch {}
+    } else if (state.token && state.user && state.user.role !== 'SUPER_ADMIN') {
+      const safePlan = normalizePlanId(state.user.packageTier || state.currentPlan || 'starter');
+      state.currentPlan = safePlan;
+      try { localStorage.setItem('brokerai.currentPlan', safePlan); } catch {}
+    } else {
+      state.currentPlan = localStorage.getItem('brokerai.currentPlan') || state.currentPlan || 'starter';
+    }
 
     try {
       const rawHash = window.location.hash || '';
