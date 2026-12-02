@@ -11204,10 +11204,58 @@ body {
 
 /* 1. Partner Sign In / OTP Portal (.auth & .otp-auth-card) */
 .auth {
+  --h-bg: #f7f5f0;
+  --h-obsidian: #0b1628;
+  --h-surface: #ffffff;
+  --h-ink: #0f172a;
+  --h-ink-soft: #334155;
+  --h-muted: #64748b;
+  --h-accent: #0f6d52;
+  --h-accent-soft: #eaf4f0;
+  --h-champagne: #e7d9bc;
+  --h-border: rgba(15, 23, 42, 0.085);
+  --h-border-strong: rgba(15, 23, 42, 0.18);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 48px 20px 68px;
+  gap: 42px;
   background:
     radial-gradient(ellipse 80% 45% at 50% -8%, rgba(11, 22, 40, 0.08), transparent 65%),
     radial-gradient(ellipse 45% 40% at 88% 14%, rgba(15, 109, 82, 0.06), transparent 60%),
     #f7f5f0;
+}
+
+.auth-plans-section {
+  width: 100%;
+  max-width: 1120px;
+  padding: 36px 0 0 !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+.auth-plans-section .home-container {
+  padding: 0;
+}
+
+.auth-plans-section .home-section-head {
+  margin: 0 auto 30px;
+  text-align: center;
+}
+
+.auth-plans-section .home-section-sub {
+  margin: 0;
+  font-size: 15px;
+}
+
+@media (max-width: 680px) {
+  .auth {
+    padding: 28px 14px 48px;
+    gap: 30px;
+  }
+  .auth-plans-section {
+    padding-top: 28px !important;
+  }
 }
 
 .otp-auth-card {

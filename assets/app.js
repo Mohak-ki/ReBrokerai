@@ -2598,6 +2598,90 @@ const demoDocuments = [
     }
   }
 
+  function renderMonthlyPlansSection(isLoggedIn = false, sectionId = 'home-plans', extraClass = '') {
+    return `
+      <section class="home-section${extraClass ? ` ${extraClass}` : ''}" id="${sectionId}" style="padding-top:0;">
+        <div class="home-container">
+          <div class="home-section-head">
+            <div class="home-section-label">Simple Monthly Plans</div>
+            <h2 class="home-section-title">Start solo or run a multi-branch property firm.</h2>
+            <p class="home-section-sub">Message us on WhatsApp to start your account, or log in directly with your invited office email.</p>
+          </div>
+
+          <div class="home-plans-grid">
+            <div class="home-plan-card">
+              <div>
+                <div class="home-plan-head">
+                  <span class="home-plan-name">✦ Starter Solo</span>
+                </div>
+                <div class="home-plan-price">₹600 <span>/ month</span></div>
+                <div class="home-plan-scope">1 Broker · 75 Buyers · 50 Properties</div>
+                <div class="home-plan-list">
+                  <div><span>✓</span><span>Simple Buyers, Properties &amp; Deals Register</span></div>
+                  <div><span>✓</span><span>Site Visit Calendar &amp; Callback Reminders</span></div>
+                  <div><span>✓</span><span>Stamp Duty, Registration &amp; EMI Calculator</span></div>
+                  <div><span>✓</span><span>1-Click WhatsApp Property Message Share</span></div>
+                </div>
+              </div>
+              <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Starter Solo (₹600/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Start Starter on WhatsApp →'}</button>
+            </div>
+
+            <div class="home-plan-card featured">
+              <div>
+                <div class="home-plan-head">
+                  <span class="home-plan-name">⚡ Pro Closer</span>
+                  <span class="home-plan-badge">MOST POPULAR</span>
+                </div>
+                <div class="home-plan-price">₹1,200 <span>/ month</span></div>
+                <div class="home-plan-scope">Up to 3 Staff · Unlimited Buyers &amp; Flats</div>
+                <div class="home-plan-list">
+                  <div><span>✓</span><span>Automatic Buyer ↔ Property Matching</span></div>
+                  <div><span>✓</span><span>Paste WhatsApp Messages to Save Properties Fast</span></div>
+                  <div><span>✓</span><span>Rent Agreements, Signatures &amp; Clean PDFs</span></div>
+                  <div><span>✓</span><span>Token Advance Slips &amp; Owner-Number Privacy Mode</span></div>
+                </div>
+              </div>
+              <button type="button" class="home-btn-primary home-plan-cta" data-plan-name="Pro Closer (₹1,200/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Get Pro Closer on WhatsApp →'}</button>
+            </div>
+
+            <div class="home-plan-card">
+              <div>
+                <div class="home-plan-head">
+                  <span class="home-plan-name">💎 Agency Elite</span>
+                </div>
+                <div class="home-plan-price">₹3,000 <span>/ month</span></div>
+                <div class="home-plan-scope">20 Staff · Multiple Area Branches</div>
+                <div class="home-plan-list">
+                  <div><span>✓</span><span>Everything in Pro Closer + 20 Team Members</span></div>
+                  <div><span>✓</span><span>Area-Wise Branch Desks &amp; Lead Routing</span></div>
+                  <div><span>✓</span><span>Your Office Name &amp; RERA Letterhead on PDFs</span></div>
+                  <div><span>✓</span><span>Agent Commission Splits &amp; 18% GST/TDS Bills</span></div>
+                </div>
+              </div>
+              <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Agency Elite (₹3,000/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Agency Elite on WhatsApp →'}</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    `;
+  }
+
+  function bindPlanCtaButtons(isLoggedIn = false) {
+    document.querySelectorAll('.home-plan-cta').forEach(btn => {
+      btn.onclick = () => {
+        if (isLoggedIn) {
+          state.page = 'pricing';
+          window.location.hash = '#/pricing';
+          render();
+          return;
+        }
+        const planName = btn.getAttribute('data-plan-name') || 'ReBrokerAI Partner Plan';
+        const msg = encodeURIComponent(`Hi! I would like to activate the *ReBrokerAI ${planName}* package for my brokerage. Please share onboarding & UPI details.`);
+        window.open(`https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${msg}`, '_blank');
+      };
+    });
+  }
+
   function homeView() {
     const app = document.getElementById('app') || document.querySelector('#app');
     if (!app) return;
@@ -2980,69 +3064,7 @@ const demoDocuments = [
         </section>
 
         <!-- TRANSPARENT PACKAGES -->
-        <section class="home-section" id="home-plans" style="padding-top:0;">
-          <div class="home-container">
-            <div class="home-section-head">
-              <div class="home-section-label">Simple Monthly Plans</div>
-              <h2 class="home-section-title">Start solo or run a multi-branch property firm.</h2>
-              <p class="home-section-sub">Message us on WhatsApp to start your account, or log in directly with your invited office email.</p>
-            </div>
-
-            <div class="home-plans-grid">
-              <div class="home-plan-card">
-                <div>
-                  <div class="home-plan-head">
-                    <span class="home-plan-name">✦ Starter Solo</span>
-                  </div>
-                  <div class="home-plan-price">₹600 <span>/ month</span></div>
-                  <div class="home-plan-scope">1 Broker · 75 Buyers · 50 Properties</div>
-                  <div class="home-plan-list">
-                    <div><span>✓</span><span>Simple Buyers, Properties &amp; Deals Register</span></div>
-                    <div><span>✓</span><span>Site Visit Calendar &amp; Callback Reminders</span></div>
-                    <div><span>✓</span><span>Stamp Duty, Registration &amp; EMI Calculator</span></div>
-                    <div><span>✓</span><span>1-Click WhatsApp Property Message Share</span></div>
-                  </div>
-                </div>
-                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Starter Solo (₹600/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Start Starter on WhatsApp →'}</button>
-              </div>
-
-              <div class="home-plan-card featured">
-                <div>
-                  <div class="home-plan-head">
-                    <span class="home-plan-name">⚡ Pro Closer</span>
-                    <span class="home-plan-badge">MOST POPULAR</span>
-                  </div>
-                  <div class="home-plan-price">₹1,200 <span>/ month</span></div>
-                  <div class="home-plan-scope">Up to 3 Staff · Unlimited Buyers &amp; Flats</div>
-                  <div class="home-plan-list">
-                    <div><span>✓</span><span>Automatic Buyer ↔ Property Matching</span></div>
-                    <div><span>✓</span><span>Paste WhatsApp Messages to Save Properties Fast</span></div>
-                    <div><span>✓</span><span>Rent Agreements, Signatures &amp; Clean PDFs</span></div>
-                    <div><span>✓</span><span>Token Advance Slips &amp; Owner-Number Privacy Mode</span></div>
-                  </div>
-                </div>
-                <button type="button" class="home-btn-primary home-plan-cta" data-plan-name="Pro Closer (₹1,200/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Get Pro Closer on WhatsApp →'}</button>
-              </div>
-
-              <div class="home-plan-card">
-                <div>
-                  <div class="home-plan-head">
-                    <span class="home-plan-name">💎 Agency Elite</span>
-                  </div>
-                  <div class="home-plan-price">₹3,000 <span>/ month</span></div>
-                  <div class="home-plan-scope">20 Staff · Multiple Area Branches</div>
-                  <div class="home-plan-list">
-                    <div><span>✓</span><span>Everything in Pro Closer + 20 Team Members</span></div>
-                    <div><span>✓</span><span>Area-Wise Branch Desks &amp; Lead Routing</span></div>
-                    <div><span>✓</span><span>Your Office Name &amp; RERA Letterhead on PDFs</span></div>
-                    <div><span>✓</span><span>Agent Commission Splits &amp; 18% GST/TDS Bills</span></div>
-                  </div>
-                </div>
-                <button type="button" class="home-btn-ghost home-plan-cta" data-plan-name="Agency Elite (₹3,000/mo)" style="width:100%;justify-content:center;">${isLoggedIn ? 'Manage Plan →' : 'Request Agency Elite on WhatsApp →'}</button>
-              </div>
-            </div>
-          </div>
-        </section>
+        ${renderMonthlyPlansSection(isLoggedIn, 'home-plans')}
 
         <!-- CLOSING CTA BANNER & FOOTER -->
         <div class="home-container">
@@ -3098,19 +3120,7 @@ const demoDocuments = [
       if (el) el.onclick = goToOtpLogin;
     });
 
-    document.querySelectorAll('.home-plan-cta').forEach(btn => {
-      btn.onclick = () => {
-        if (isLoggedIn) {
-          state.page = 'pricing';
-          window.location.hash = '#/pricing';
-          render();
-          return;
-        }
-        const planName = btn.getAttribute('data-plan-name') || 'ReBrokerAI Partner Plan';
-        const msg = encodeURIComponent(`Hi! I would like to activate the *ReBrokerAI ${planName}* package for my brokerage. Please share onboarding & UPI details.`);
-        window.open(`https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${msg}`, '_blank');
-      };
-    });
+    bindPlanCtaButtons(isLoggedIn);
 
     const exploreBtn = document.querySelector('#home-hero-explore-btn');
     if (exploreBtn) {
@@ -3224,7 +3234,10 @@ const demoDocuments = [
             </button>
           </div>
         </section>
+        ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
       </main>`;
+
+      bindPlanCtaButtons(false);
 
       const backHomeBtn = document.querySelector('#auth-back-home-btn');
       if (backHomeBtn) {
