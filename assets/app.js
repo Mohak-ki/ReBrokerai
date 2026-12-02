@@ -2666,8 +2666,8 @@ const demoDocuments = [
           ${s.rows.map(r => `
             <div class="home-mock-row">
               <div style="min-width:0;">
-                <div style="font-size:12.5px;font-weight:700;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.title)}</div>
-                <div style="font-size:11.5px;color:#64748b;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.sub)}</div>
+                <div class="home-mock-title">${esc(r.title)}</div>
+                <div class="home-mock-sub">${esc(r.sub)}</div>
               </div>
               <span class="home-mock-pill ${r.green ? 'green' : ''}">${esc(r.pill)}</span>
             </div>
@@ -2678,12 +2678,12 @@ const demoDocuments = [
 
     app.innerHTML = `
       <div class="home-shell">
-        <!-- STICKY MINIMALIST NAVBAR -->
+        <!-- FLOATING OBSIDIAN GLASS NAVBAR -->
         <div class="home-nav-wrap">
           <header class="home-nav">
             <a class="home-logo" id="home-brand-top">
               <span class="home-logo-mark">
-                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="white" stroke-width="2.4"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="white" stroke-width="2.3"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg>
               </span>
               <span class="home-logo-text">ReBrokerAI</span>
               <span class="home-logo-tag">Property CRM</span>
@@ -2707,11 +2707,11 @@ const demoDocuments = [
           </header>
         </div>
 
-        <!-- HERO SECTION -->
+        <!-- OBSIDIAN ARCHITECTURAL HERO SECTION -->
         <section class="home-hero" id="home-overview">
           <svg class="home-hero-skyline" viewBox="0 0 1440 280" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M0 280V195h56v-42h44v42h28V118h64v77h30v-58h52v58h36V82h78v113h26v-36h48v36h34V96h72v99h24v-68h58v68h32V64h84v131h28v-48h54v48h34v-88h66v88h30v-52h52v52h38V110h74v85h28v-44h56v44h44v85H0Z" fill="none" stroke="rgba(15,23,42,0.09)" stroke-width="1.2"/>
-            <path d="M148 118v162M164 118v162M328 82v198M348 82v198M368 82v198M514 96v184M534 96v184M688 64v216M710 64v216M732 64v216M922 107v173M1160 110v170M1182 110v170" stroke="rgba(15,23,42,0.05)" stroke-width="1"/>
+            <path d="M0 280V195h56v-42h44v42h28V118h64v77h30v-58h52v58h36V82h78v113h26v-36h48v36h34V96h72v99h24v-68h58v68h32V64h84v131h28v-48h54v48h34v-88h66v88h30v-52h52v52h38V110h74v85h28v-44h56v44h44v85H0Z" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.15"/>
+            <path d="M148 118v162M164 118v162M328 82v198M348 82v198M368 82v198M514 96v184M534 96v184M688 64v216M710 64v216M732 64v216M922 107v173M1160 110v170M1182 110v170" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
           </svg>
           <div class="home-container">
             <div class="home-eyebrow">
@@ -2724,7 +2724,7 @@ const demoDocuments = [
             </h1>
 
             <p class="home-hero-sub">
-              Save Residential &amp; Commercial properties, track buyer calls, paste WhatsApp property messages to save listings fast, book site visits, make Rent Agreements &amp; Token Slips, and track your brokerage—all from one simple Real Estate CRM.
+              Save Residential &amp; Commercial properties, track buyer calls, paste WhatsApp messages to save listings fast, book site visits, print signed Rent Agreements &amp; Token Slips, and track every brokerage split cleanly.
             </p>
 
             <div class="home-hero-cta">
@@ -2737,7 +2737,17 @@ const demoDocuments = [
               <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">See All Features ↓</button>
             </div>
 
-            <!-- REAL ESTATE CRM DESK PREVIEW -->
+            <div class="home-hero-trust">
+              <span>Residential &amp; Commercial</span>
+              <i></i>
+              <span>WhatsApp Quick Save</span>
+              <i></i>
+              <span>Rent Agreements &amp; Sign</span>
+              <i></i>
+              <span>Key Hook &amp; Visit Register</span>
+            </div>
+
+            <!-- BRIDGING REAL ESTATE CRM DESK PREVIEW -->
             <div class="home-showcase">
               <div class="home-showcase-bar">
                 <div class="home-window-dots" aria-hidden="true">
@@ -2749,11 +2759,14 @@ const demoDocuments = [
                   <button type="button" class="home-preview-tab" data-preview-key="pipeline">Visits &amp; Follow-ups</button>
                   <button type="button" class="home-preview-tab" data-preview-key="agency">Brokerage &amp; Splits</button>
                 </div>
-                <div style="font-size:11px;font-weight:650;color:#64748b;">Inside Your CRM Desk</div>
+                <div class="home-showcase-live"><i></i> Live Property Desk</div>
               </div>
               <div class="home-crm-frame">
                 <aside class="home-crm-rail" aria-label="CRM Desk Preview Menu">
-                  <div class="home-crm-rail-brand">Broker Desk</div>
+                  <div class="home-crm-rail-brand">
+                    <span>Broker Desk</span>
+                    <span class="home-crm-rail-chip">RERA</span>
+                  </div>
                   <button type="button" class="home-crm-rail-item active" data-preview-key="match">Flats &amp; Buyers</button>
                   <button type="button" class="home-crm-rail-item" data-preview-key="pipeline">Site Visits</button>
                   <button type="button" class="home-crm-rail-item" data-preview-key="legal">Agreements &amp; PDFs</button>
@@ -2810,18 +2823,26 @@ const demoDocuments = [
           </div>
         </section>
 
-        <!-- DETAILED CRM FEATURES -->
+        <!-- BENTO CRM FEATURES -->
         <section class="home-section" id="home-modules">
           <div class="home-container">
             <div class="home-section-head">
               <div class="home-section-label">Simple Tools Built for Daily Brokerage</div>
-              <h2 class="home-section-title">Everything a property office needs, without confusion.</h2>
+              <h2 class="home-section-title">Everything a property office needs, <em>clearly structured.</em></h2>
               <p class="home-section-sub">Stop losing enquiries inside notebooks, Excel sheets, and old WhatsApp groups. Run your full brokerage desk cleanly in six simple parts.</p>
             </div>
 
             <div class="home-modules-grid">
-              ${crmModules.map(m => `
-                <article class="home-module-card">
+              ${crmModules.map((m, idx) => {
+                const variantClass = idx === 0
+                  ? 'home-module-wide home-module-dark'
+                  : idx === 3
+                    ? 'home-module-wide home-module-tinted'
+                    : idx >= 4
+                      ? 'home-module-half'
+                      : 'home-module-compact';
+                return `
+                <article class="home-module-card ${variantClass}">
                   <div>
                     <div class="home-module-top">
                       <span class="home-module-icon">${m.icon}</span>
@@ -2834,7 +2855,8 @@ const demoDocuments = [
                     ${m.tags.map(t => `<span class="home-tag">${esc(t)}</span>`).join('')}
                   </div>
                 </article>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           </div>
         </section>
