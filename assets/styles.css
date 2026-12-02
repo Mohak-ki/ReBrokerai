@@ -10074,54 +10074,76 @@ body {
   padding: 0 24px;
 }
 
-/* Midnight Navy to Warm Off-White Bridging Hero Canvas */
+/* Midnight Navy Stage + Bridging Showcase Hero Canvas */
 .home-hero {
-  padding: 68px 0 42px;
-  text-align: center;
+  padding: 0;
+  text-align: left;
   position: relative;
   overflow: hidden;
+  background: var(--h-bg);
+}
+
+.home-hero-stage {
+  position: relative;
+  padding: 58px 0 44px;
+  overflow: hidden;
   background:
-    radial-gradient(ellipse 920px 440px at 50% 40px, rgba(15, 109, 82, 0.24), transparent 68%),
-    radial-gradient(ellipse 560px 340px at 84% 140px, rgba(200, 170, 110, 0.14), transparent 65%),
-    radial-gradient(ellipse 500px 320px at 14% 180px, rgba(37, 78, 138, 0.16), transparent 62%),
-    linear-gradient(to bottom, #0b1628 0%, #0b1628 620px, #f7f5f0 620px, #f7f5f0 100%);
+    radial-gradient(ellipse 880px 440px at 26% 10%, rgba(15, 109, 82, 0.24), transparent 68%),
+    radial-gradient(ellipse 620px 380px at 88% 20%, rgba(200, 170, 110, 0.16), transparent 65%),
+    radial-gradient(ellipse 500px 320px at 14% 70%, rgba(37, 78, 138, 0.16), transparent 62%),
+    #0b1628;
 }
 
 /* Masked fine architectural grid over the dark hero portion */
-.home-hero::before {
+.home-hero-stage::before {
   content: '';
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 620px;
+  inset: 0;
   background-image:
     linear-gradient(to right, rgba(255, 255, 255, 0.036) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(255, 255, 255, 0.036) 1px, transparent 1px);
   background-size: 52px 52px;
-  -webkit-mask-image: radial-gradient(ellipse 84% 78% at 50% 34%, #000 32%, transparent 94%);
-  mask-image: radial-gradient(ellipse 84% 78% at 50% 34%, #000 32%, transparent 94%);
+  -webkit-mask-image: radial-gradient(ellipse 88% 82% at 45% 42%, #000 32%, transparent 94%);
+  mask-image: radial-gradient(ellipse 88% 82% at 45% 42%, #000 32%, transparent 94%);
   pointer-events: none;
   z-index: 0;
+}
+
+.home-hero-stage > * {
+  position: relative;
+  z-index: 1;
+}
+
+.home-showcase-stage {
+  padding: 0 0 38px;
+  position: relative;
+  z-index: 2;
+  background: linear-gradient(to bottom, #0b1628 0%, #0b1628 112px, #f7f5f0 112px, #f7f5f0 100%);
+}
+
+.home-hero-grid {
+  display: grid;
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 38px;
+  align-items: center;
+}
+
+.home-hero-copy {
+  min-width: 0;
 }
 
 .home-hero-skyline {
   position: absolute;
   left: 50%;
-  top: 250px;
+  bottom: 0;
   transform: translateX(-50%);
   width: min(1340px, 112vw);
-  height: 220px;
+  height: 210px;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.42;
+  opacity: 0.36;
   -webkit-mask-image: linear-gradient(to top, transparent 0%, #000 45%, transparent 100%);
   mask-image: linear-gradient(to top, transparent 0%, #000 45%, transparent 100%);
-}
-
-.home-hero > * {
-  position: relative;
-  z-index: 1;
 }
 
 .home-eyebrow {
@@ -10136,7 +10158,7 @@ body {
   font-size: 12px;
   font-weight: 600;
   color: #e2ebe6;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
   letter-spacing: -0.005em;
   animation: homeFadeUp 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
@@ -10150,13 +10172,13 @@ body {
 }
 
 .home-hero-title {
-  font-size: clamp(36px, 5.2vw, 60px);
+  font-size: clamp(34px, 4.4vw, 54px);
   font-weight: 700;
   line-height: 1.07;
   letter-spacing: -0.04em;
   color: #ffffff;
-  max-width: 840px;
-  margin: 0 auto 20px;
+  max-width: 620px;
+  margin: 0 0 18px;
   animation: homeFadeUp 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.04s both;
 }
 
@@ -10172,11 +10194,11 @@ body {
 }
 
 .home-hero-sub {
-  font-size: clamp(15px, 1.75vw, 17px);
+  font-size: clamp(14.5px, 1.55vw, 16.5px);
   line-height: 1.66;
   color: #cbd5e1;
-  max-width: 630px;
-  margin: 0 auto 30px;
+  max-width: 560px;
+  margin: 0 0 26px;
   font-weight: 400;
   letter-spacing: -0.006em;
   animation: homeFadeUp 0.56s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
@@ -10184,25 +10206,115 @@ body {
 
 .home-hero-cta {
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
   gap: 11px;
   flex-wrap: wrap;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
   animation: homeFadeUp 0.6s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
 }
 
 .home-hero-trust {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 10px 16px;
-  margin-bottom: 42px;
+  gap: 8px 14px;
+  margin-bottom: 0;
   font-size: 12px;
   font-weight: 500;
   color: rgba(235, 243, 239, 0.72);
   animation: homeFadeUp 0.62s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+}
+
+/* Hero Thane Residential Photography Frame */
+.home-hero-media {
+  animation: homeFadeUp 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.14s both;
+}
+
+.home-hero-photo-wrap {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid rgba(231, 217, 188, 0.24);
+  background: #0e1a2e;
+  box-shadow:
+    0 28px 64px -16px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(255, 255, 255, 0.08) inset;
+  aspect-ratio: 16 / 11;
+}
+
+.home-hero-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.55s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.home-hero-photo-wrap:hover .home-hero-photo {
+  transform: scale(1.03);
+}
+
+.home-hero-photo-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(11, 22, 40, 0.88) 0%, rgba(11, 22, 40, 0.24) 44%, transparent 72%);
+  display: flex;
+  align-items: flex-end;
+  padding: 16px;
+}
+
+.home-hero-photo-card {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  border-radius: 14px;
+  padding: 12px 14px;
+  box-shadow: 0 12px 28px rgba(11, 22, 40, 0.26);
+}
+
+.home-hero-photo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.home-hero-photo-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #0f6d52;
+  margin-bottom: 2px;
+}
+
+.home-hero-photo-title {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: #0f172a;
+  letter-spacing: -0.015em;
+}
+
+.home-hero-photo-sub {
+  font-size: 11.5px;
+  color: #64748b;
+  margin-top: 2px;
+}
+
+.home-hero-photo-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #eaf4f0;
+  color: #0f6d52;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .home-hero-trust i {
@@ -10991,6 +11103,20 @@ body {
 }
 
 @media (max-width: 960px) {
+  .home-hero-grid {
+    grid-template-columns: 1fr;
+    gap: 28px;
+    text-align: center;
+  }
+  .home-hero-title,
+  .home-hero-sub {
+    margin-left: auto;
+    margin-right: auto;
+  }
+  .home-hero-cta,
+  .home-hero-trust {
+    justify-content: center;
+  }
   .home-modules-grid {
     grid-template-columns: 1fr 1fr;
   }
@@ -11040,14 +11166,16 @@ body {
   .home-container {
     padding: 0 16px;
   }
-  .home-hero {
-    padding: 46px 0 32px;
-    background:
-      radial-gradient(ellipse 90% 340px at 50% 0%, rgba(15, 109, 82, 0.22), transparent 68%),
-      linear-gradient(to bottom, #0b1628 0%, #0b1628 560px, #f7f5f0 560px, #f7f5f0 100%);
+  .home-hero-stage {
+    padding: 38px 0 30px;
   }
-  .home-hero::before {
-    height: 560px;
+  .home-showcase-stage {
+    padding-bottom: 24px;
+    background: linear-gradient(to bottom, #0b1628 0%, #0b1628 64px, #f7f5f0 64px, #f7f5f0 100%);
+  }
+  .home-hero-photo-row {
+    flex-direction: column;
+    align-items: flex-start;
   }
   .home-modules-grid,
   .home-plans-grid,

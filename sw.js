@@ -1,12 +1,13 @@
-const CACHE_NAME = 'brokerai-v196';
+const CACHE_NAME = 'brokerai-v197';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=196',
+  './config.js?v=197',
   './manifest.json',
-  './assets/styles.css?v=196',
-  './assets/app.js?v=196',
-  './assets/icon-192.svg'
+  './assets/styles.css?v=197',
+  './assets/app.js?v=197',
+  './assets/icon-192.svg',
+  './assets/thane-residences.jpg'
 ];
 
 self.addEventListener('install', (event) => {

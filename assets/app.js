@@ -2707,92 +2707,120 @@ const demoDocuments = [
           </header>
         </div>
 
-        <!-- OBSIDIAN ARCHITECTURAL HERO SECTION -->
+        <!-- MIDNIGHT NAVY ARCHITECTURAL HERO SECTION -->
         <section class="home-hero" id="home-overview">
-          <svg class="home-hero-skyline" viewBox="0 0 1440 280" preserveAspectRatio="none" aria-hidden="true">
-            <path d="M0 280V195h56v-42h44v42h28V118h64v77h30v-58h52v58h36V82h78v113h26v-36h48v36h34V96h72v99h24v-68h58v68h32V64h84v131h28v-48h54v48h34v-88h66v88h30v-52h52v52h38V110h74v85h28v-44h56v44h44v85H0Z" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.15"/>
-            <path d="M148 118v162M164 118v162M328 82v198M348 82v198M368 82v198M514 96v184M534 96v184M688 64v216M710 64v216M732 64v216M922 107v173M1160 110v170M1182 110v170" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
-          </svg>
-          <div class="home-container">
-            <div class="home-eyebrow">
-              <span class="home-eyebrow-dot"></span>
-              <span>ReBrokerAI · Made for Local Property Brokers &amp; Estate Agents</span>
-            </div>
+          <div class="home-hero-stage">
+            <svg class="home-hero-skyline" viewBox="0 0 1440 280" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M0 280V195h56v-42h44v42h28V118h64v77h30v-58h52v58h36V82h78v113h26v-36h48v36h34V96h72v99h24v-68h58v68h32V64h84v131h28v-48h54v48h34v-88h66v88h30v-52h52v52h38V110h74v85h28v-44h56v44h44v85H0Z" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="1.15"/>
+              <path d="M148 118v162M164 118v162M328 82v198M348 82v198M368 82v198M514 96v184M534 96v184M688 64v216M710 64v216M732 64v216M922 107v173M1160 110v170M1182 110v170" stroke="rgba(255,255,255,0.045)" stroke-width="1"/>
+            </svg>
+            <div class="home-container">
+              <div class="home-hero-grid">
+                <div class="home-hero-copy">
+                  <div class="home-eyebrow">
+                    <span class="home-eyebrow-dot"></span>
+                    <span>ReBrokerAI · Made for Local Property Brokers &amp; Estate Agents</span>
+                  </div>
 
-            <h1 class="home-hero-title">
-              Keep every <span>flat, buyer &amp; deal</span> in one neat register.
-            </h1>
+                  <h1 class="home-hero-title">
+                    Keep every <span>flat, buyer &amp; deal</span> in one neat register.
+                  </h1>
 
-            <p class="home-hero-sub">
-              Save Residential &amp; Commercial properties, track buyer calls, paste WhatsApp messages to save listings fast, book site visits, print signed Rent Agreements &amp; Token Slips, and track every brokerage split cleanly.
-            </p>
+                  <p class="home-hero-sub">
+                    ReBrokerAI helps real estate brokers manage properties, clients and deals in one place—save Residential &amp; Commercial listings, track buyer calls, paste WhatsApp messages, book site visits, print signed Rent Agreements &amp; Token Slips, and track brokerage splits cleanly.
+                  </p>
 
-            <div class="home-hero-cta">
-              ${isLoggedIn ? `
-                <button type="button" class="home-btn-primary large" id="home-hero-dash-btn">Continue to Workspace →</button>
-              ` : `
-                <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a demo / 7-day free trial for my real estate office.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get 7-Day Free Trial →</a>
-                <button type="button" class="home-btn-ghost large" id="home-hero-otp-btn">Partner Sign In</button>
-              `}
-              <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">See All Features ↓</button>
-            </div>
+                  <div class="home-hero-cta">
+                    ${isLoggedIn ? `
+                      <button type="button" class="home-btn-primary large" id="home-hero-dash-btn">Continue to Workspace →</button>
+                    ` : `
+                      <a class="home-btn-primary large" id="home-hero-request-btn" href="https://wa.me/${getSupabaseConfig().adminWhatsApp}?text=${encodeURIComponent('Hi! I saw ReBrokerAI and would like a demo / 7-day free trial for my real estate office.')}" target="_blank" rel="noopener" style="text-decoration:none;">Get 7-Day Free Trial →</a>
+                      <button type="button" class="home-btn-ghost large" id="home-hero-otp-btn">Partner Sign In</button>
+                    `}
+                    <button type="button" class="home-btn-ghost large" id="home-hero-explore-btn">See All Features ↓</button>
+                  </div>
 
-            <div class="home-hero-trust">
-              <span>Residential &amp; Commercial</span>
-              <i></i>
-              <span>WhatsApp Quick Save</span>
-              <i></i>
-              <span>Rent Agreements &amp; Sign</span>
-              <i></i>
-              <span>Key Hook &amp; Visit Register</span>
-            </div>
-
-            <!-- BRIDGING REAL ESTATE CRM DESK PREVIEW -->
-            <div class="home-showcase">
-              <div class="home-showcase-bar">
-                <div class="home-window-dots" aria-hidden="true">
-                  <span></span><span></span><span></span>
+                  <div class="home-hero-trust">
+                    <span>Residential &amp; Commercial</span>
+                    <i></i>
+                    <span>WhatsApp Quick Save</span>
+                    <i></i>
+                    <span>Rent Agreements &amp; Sign</span>
+                    <i></i>
+                    <span>Key Hook &amp; Visit Register</span>
+                  </div>
                 </div>
-                <div class="home-preview-tabs" id="home-preview-tabs">
-                  <button type="button" class="home-preview-tab active" data-preview-key="match">Property &amp; Match</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="legal">Agreements &amp; Slips</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="pipeline">Visits &amp; Follow-ups</button>
-                  <button type="button" class="home-preview-tab" data-preview-key="agency">Brokerage &amp; Splits</button>
+
+                <div class="home-hero-media">
+                  <div class="home-hero-photo-wrap">
+                    <img class="home-hero-photo" src="assets/thane-residences.jpg" alt="Residential towers and podium garden in Thane, Maharashtra" />
+                    <div class="home-hero-photo-overlay">
+                      <div class="home-hero-photo-card">
+                        <div class="home-hero-photo-row">
+                          <div>
+                            <div class="home-hero-photo-kicker">Residential · Resale &amp; Rent</div>
+                            <div class="home-hero-photo-title">Rodas Enclave · Hiranandani Estate</div>
+                            <div class="home-hero-photo-sub">2 BHK · Key Hook #4 · Client Mode Ready</div>
+                          </div>
+                          <span class="home-hero-photo-pill">96% Match</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div class="home-showcase-live"><i></i> Live Property Desk</div>
               </div>
-              <div class="home-crm-frame">
-                <aside class="home-crm-rail" aria-label="CRM Desk Preview Menu">
-                  <div class="home-crm-rail-brand">
-                    <span>Broker Desk</span>
-                    <span class="home-crm-rail-chip">RERA</span>
+            </div>
+          </div>
+
+          <!-- BRIDGING REAL ESTATE CRM DESK PREVIEW -->
+          <div class="home-showcase-stage">
+            <div class="home-container">
+              <div class="home-showcase">
+                <div class="home-showcase-bar">
+                  <div class="home-window-dots" aria-hidden="true">
+                    <span></span><span></span><span></span>
                   </div>
-                  <button type="button" class="home-crm-rail-item active" data-preview-key="match">Flats &amp; Buyers</button>
-                  <button type="button" class="home-crm-rail-item" data-preview-key="pipeline">Site Visits</button>
-                  <button type="button" class="home-crm-rail-item" data-preview-key="legal">Agreements &amp; PDFs</button>
-                  <button type="button" class="home-crm-rail-item" data-preview-key="agency">Commission Ledger</button>
-                </aside>
-                <div class="home-crm-workspace">
-                  <div class="home-crm-kpi-strip">
-                    <div class="home-crm-kpi">
-                      <span class="home-crm-kpi-lbl">Properties</span>
-                      <strong class="home-crm-kpi-val">Flats · Shops · Offices</strong>
-                    </div>
-                    <div class="home-crm-kpi">
-                      <span class="home-crm-kpi-lbl">WhatsApp Entry</span>
-                      <strong class="home-crm-kpi-val">1-Click Save</strong>
-                    </div>
-                    <div class="home-crm-kpi">
-                      <span class="home-crm-kpi-lbl">Site Visits</span>
-                      <strong class="home-crm-kpi-val">Daily Follow-ups</strong>
-                    </div>
-                    <div class="home-crm-kpi">
-                      <span class="home-crm-kpi-lbl">Brokerage Bills</span>
-                      <strong class="home-crm-kpi-val">Splits &amp; GST Ready</strong>
-                    </div>
+                  <div class="home-preview-tabs" id="home-preview-tabs">
+                    <button type="button" class="home-preview-tab active" data-preview-key="match">Property &amp; Match</button>
+                    <button type="button" class="home-preview-tab" data-preview-key="legal">Agreements &amp; Slips</button>
+                    <button type="button" class="home-preview-tab" data-preview-key="pipeline">Visits &amp; Follow-ups</button>
+                    <button type="button" class="home-preview-tab" data-preview-key="agency">Brokerage &amp; Splits</button>
                   </div>
-                  <div class="home-showcase-body" id="home-showcase-body">
-                    ${renderPreviewSlide('match')}
+                  <div class="home-showcase-live"><i></i> Live Property Desk</div>
+                </div>
+                <div class="home-crm-frame">
+                  <aside class="home-crm-rail" aria-label="CRM Desk Preview Menu">
+                    <div class="home-crm-rail-brand">
+                      <span>Broker Desk</span>
+                      <span class="home-crm-rail-chip">RERA</span>
+                    </div>
+                    <button type="button" class="home-crm-rail-item active" data-preview-key="match">Flats &amp; Buyers</button>
+                    <button type="button" class="home-crm-rail-item" data-preview-key="pipeline">Site Visits</button>
+                    <button type="button" class="home-crm-rail-item" data-preview-key="legal">Agreements &amp; PDFs</button>
+                    <button type="button" class="home-crm-rail-item" data-preview-key="agency">Commission Ledger</button>
+                  </aside>
+                  <div class="home-crm-workspace">
+                    <div class="home-crm-kpi-strip">
+                      <div class="home-crm-kpi">
+                        <span class="home-crm-kpi-lbl">Properties</span>
+                        <strong class="home-crm-kpi-val">Flats · Shops · Offices</strong>
+                      </div>
+                      <div class="home-crm-kpi">
+                        <span class="home-crm-kpi-lbl">WhatsApp Entry</span>
+                        <strong class="home-crm-kpi-val">1-Click Save</strong>
+                      </div>
+                      <div class="home-crm-kpi">
+                        <span class="home-crm-kpi-lbl">Site Visits</span>
+                        <strong class="home-crm-kpi-val">Daily Follow-ups</strong>
+                      </div>
+                      <div class="home-crm-kpi">
+                        <span class="home-crm-kpi-lbl">Brokerage Bills</span>
+                        <strong class="home-crm-kpi-val">Splits &amp; GST Ready</strong>
+                      </div>
+                    </div>
+                    <div class="home-showcase-body" id="home-showcase-body">
+                      ${renderPreviewSlide('match')}
+                    </div>
                   </div>
                 </div>
               </div>
