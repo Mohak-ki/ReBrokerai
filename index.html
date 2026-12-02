@@ -53,7 +53,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
 
-    <link rel="stylesheet" href="assets/styles.css?v=197" />
+    <link rel="stylesheet" href="assets/styles.css?v=198" />
   </head>
   <body>
     <div id="app">
@@ -67,8 +67,8 @@
               <span class="home-logo-tag">Property CRM</span>
             </a>
             <div class="home-nav-actions">
-              <a class="home-btn-ghost" href="#/login" style="text-decoration:none;">Sign In</a>
-              <a class="home-btn-primary" href="#/login" style="text-decoration:none;">OTP Login →</a>
+              <a class="home-btn-ghost" href="#/login" style="text-decoration:none;">OTP Login →</a>
+              <a class="home-btn-primary" href="#/login" style="text-decoration:none;">Open Workspace →</a>
             </div>
           </header>
         </div>
@@ -86,12 +86,12 @@
         </section>
       </div>
     </div>
-    <script src="config.js?v=197"></script>
-    <script src="assets/app.js?v=197"></script>
+    <script src="config.js?v=198"></script>
+    <script src="assets/app.js?v=198"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=197')
+          navigator.serviceWorker.register('./sw.js?v=198')
             .then(reg => {
               console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
               reg.update();

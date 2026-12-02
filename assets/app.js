@@ -470,26 +470,31 @@
       }
       if (typeof render === 'function') render();
     } catch (err) {
-      if (err.status === 401 && state.refreshToken) {
-        try {
-          const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
-            method: 'POST',
-            body: { refresh_token: state.refreshToken }
-          });
-          if (refreshed?.access_token) {
-            state.token = refreshed.access_token;
-            state.refreshToken = refreshed.refresh_token || state.refreshToken;
-            localStorage.setItem('brokerai.token', state.token);
-            localStorage.setItem('brokerai.refreshToken', state.refreshToken);
-            return syncSupabaseClientSessionOnBoot();
-          }
-        } catch {}
+      if (err.status === 401 || err.status === 400 || err.status === 403) {
+        if (err.status === 401 && state.refreshToken) {
+          try {
+            const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
+              method: 'POST',
+              body: { refresh_token: state.refreshToken }
+            });
+            if (refreshed?.access_token) {
+              state.token = refreshed.access_token;
+              state.refreshToken = refreshed.refresh_token || state.refreshToken;
+              localStorage.setItem('brokerai.token', state.token);
+              localStorage.setItem('brokerai.refreshToken', state.refreshToken);
+              return syncSupabaseClientSessionOnBoot();
+            }
+          } catch {}
+        }
         localStorage.removeItem('brokerai.token');
         localStorage.removeItem('brokerai.refreshToken');
         localStorage.removeItem('brokerai.user');
+        localStorage.removeItem('brokerai.demo');
         localStorage.removeItem('brokerai.owner_auth');
         state.token = null;
+        state.refreshToken = null;
         state.user = null;
+        state.demo = false;
         state.isOwnerAuthenticated = false;
         render();
       }
@@ -1089,23 +1094,65 @@ const demoDocuments = [
 
 
   
-  // Clear any stale demo sessions so Home Page -> Invite-Only Email OTP is strictly enforced
-  try {
-    if (localStorage.getItem('brokerai.v186SupabaseAuth') !== 'true') {
+  function clearAuthSessionStorage() {
+    try {
       localStorage.removeItem('brokerai.token');
       localStorage.removeItem('brokerai.refreshToken');
       localStorage.removeItem('brokerai.user');
+      localStorage.removeItem('brokerai.demo');
       localStorage.removeItem('brokerai.owner_auth');
       localStorage.removeItem('brokerai.activeLicense');
+      localStorage.removeItem('brokerai.boundDevices');
+    } catch {}
+  }
+
+  function isJwtExpired(token) {
+    if (!token || typeof token !== 'string') return true;
+    const parts = token.split('.');
+    if (parts.length !== 3) return false; // Non-JWT opaque tokens validated via state.user + API
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const jsonStr = typeof atob === 'function'
+        ? atob(padded)
+        : (typeof Buffer !== 'undefined' ? Buffer.from(padded, 'base64').toString('utf8') : '');
+      if (!jsonStr) return false;
+      const payload = JSON.parse(jsonStr);
+      if (payload && typeof payload.exp === 'number') {
+        return Date.now() >= (payload.exp * 1000);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function isAuthenticatedSession() {
+    if (typeof state === 'undefined' || !state) return false;
+    if (state.demo) return false;
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem('brokerai.demo') === 'true') return false;
+    } catch {}
+    const tok = state.token;
+    if (!tok || typeof tok !== 'string' || !tok.trim() || tok === 'demo-vip-token') return false;
+    if (!state.user || typeof state.user !== 'object' || (!state.user.email && !state.user.fullName)) return false;
+    if (isJwtExpired(tok)) return false;
+    return true;
+  }
+
+  // Clear any stale/demo/expired sessions so Home Page -> Invite-Only Email OTP is strictly enforced
+  try {
+    if (localStorage.getItem('brokerai.v186SupabaseAuth') !== 'true') {
+      clearAuthSessionStorage();
       localStorage.setItem('brokerai.v186SupabaseAuth', 'true');
       localStorage.setItem('brokerai.v185HomeFirst', 'true');
       localStorage.setItem('brokerai.v182CleanAuth', 'true');
     }
+    if (localStorage.getItem('brokerai.demo') === 'true' || localStorage.getItem('brokerai.token') === 'demo-vip-token') {
+      clearAuthSessionStorage();
+    }
     if (window.location.hash === '#/login' || window.location.hash === '#login' || window.location.search.includes('logout=true') || window.location.search.includes('clean=true') || window.location.search.includes('auth=otp')) {
-      localStorage.removeItem('brokerai.token');
-      localStorage.removeItem('brokerai.refreshToken');
-      localStorage.removeItem('brokerai.user');
-      localStorage.removeItem('brokerai.owner_auth');
+      clearAuthSessionStorage();
     }
   } catch (e) {}
 
@@ -1121,7 +1168,22 @@ const demoDocuments = [
     if (storedUser) parsedUser = JSON.parse(storedUser);
   } catch (e) {}
 
-  const initialUser = (storedToken && parsedUser) ? parsedUser : null;
+  const hasValidStoredSession = Boolean(
+    storedToken &&
+    storedToken !== 'demo-vip-token' &&
+    parsedUser &&
+    (parsedUser.email || parsedUser.fullName) &&
+    !isJwtExpired(storedToken)
+  );
+  if (storedToken && !hasValidStoredSession) {
+    storedToken = null;
+    storedRefreshToken = null;
+    parsedUser = null;
+    isOwnerAuth = false;
+    clearAuthSessionStorage();
+  }
+
+  const initialUser = hasValidStoredSession ? parsedUser : null;
 
   if (initialUser) {
     lockedVerifiedRole = initialUser.role || 'PRINCIPAL_BROKER';
@@ -2541,7 +2603,7 @@ const demoDocuments = [
     if (!app) return;
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
 
-    const isLoggedIn = Boolean(state.token);
+    const isLoggedIn = isAuthenticatedSession();
 
     const previewSlides = {
       match: {
@@ -2700,8 +2762,8 @@ const demoDocuments = [
               ${isLoggedIn ? `
                 <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
               ` : `
-                <button type="button" class="home-btn-ghost" id="home-nav-signin-btn">Partner Sign In</button>
-                <button type="button" class="home-btn-primary" id="home-nav-otp-btn">OTP Login →</button>
+                <button type="button" class="home-btn-ghost" id="home-nav-otp-btn">OTP Login →</button>
+                <button type="button" class="home-btn-primary" id="home-go-dashboard-btn">Open Workspace →</button>
               `}
             </div>
           </header>
@@ -3018,12 +3080,18 @@ const demoDocuments = [
 
     // Bind navigation & interactive showcase
     const goToOtpLogin = () => {
-      if (isLoggedIn) {
+      if (isAuthenticatedSession()) {
         state.page = 'dashboard';
         window.location.hash = '#/dashboard';
         render();
         return;
       }
+      clearAuthSessionStorage();
+      state.token = null;
+      state.refreshToken = null;
+      state.user = null;
+      state.demo = false;
+      state.isOwnerAuthenticated = false;
       state.authStep = 'EMAIL';
       state.page = 'login';
       window.location.hash = '#/login';
@@ -10699,14 +10767,7 @@ Password: *${pass}*
       try {
         await unregisterClientDeviceSupabase(tokenToRevoke);
       } catch {}
-      try {
-        localStorage.removeItem('brokerai.token');
-        localStorage.removeItem('brokerai.refreshToken');
-        localStorage.removeItem('brokerai.user');
-        localStorage.removeItem('brokerai.demo');
-        localStorage.removeItem('brokerai.owner_auth');
-        localStorage.removeItem('brokerai.boundDevices');
-      } catch (e) {}
+      clearAuthSessionStorage();
       lockedVerifiedPlan = null;
       lockedVerifiedRole = null;
       lockedVerifiedDevices = [];
@@ -10718,6 +10779,7 @@ Password: *${pass}*
       state.authStep = 'EMAIL';
       state.authEmail = '';
       state.authPhone = '';
+      state.page = 'login';
       document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
       window.location.hash = '#/login';
       authView('login');
@@ -16979,14 +17041,22 @@ Best regards,
         return;
       }
 
-      if (!state.token) {
-        if (route === 'admin' || route === 'super-admin') {
-          state.page = 'login';
-          authView('login', 'Sign in with your authorized Super Admin email OTP to access Owner Desk.');
-          return;
+      if (!isAuthenticatedSession()) {
+        clearAuthSessionStorage();
+        state.token = null;
+        state.refreshToken = null;
+        state.user = null;
+        state.demo = false;
+        state.isOwnerAuthenticated = false;
+        state.authStep = 'EMAIL';
+        state.page = 'login';
+        if (window.location.hash !== '#/login') {
+          window.location.hash = '#/login';
         }
-        state.page = 'home';
-        homeView();
+        const loginNotice = (route === 'admin' || route === 'super-admin')
+          ? 'Sign in with your authorized Super Admin email OTP to access Owner Desk.'
+          : 'Please sign in with your authorized email to open your brokerage workspace.';
+        authView('login', loginNotice);
         return;
       }
       if (!route) route = state.page || 'dashboard';
