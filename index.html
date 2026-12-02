@@ -47,7 +47,12 @@
     <link rel="apple-touch-icon" href="assets/icon-192.svg" />
     <link rel="icon" type="image/svg+xml" href="assets/icon-192.svg" />
 
-    <link rel="stylesheet" href="assets/styles.css?v=192" />
+    <!-- Modern Editorial & Architectural Typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
+
+    <link rel="stylesheet" href="assets/styles.css?v=193" />
   </head>
   <body>
     <div id="app">
@@ -78,12 +83,12 @@
         </section>
       </div>
     </div>
-    <script src="config.js?v=192"></script>
-    <script src="assets/app.js?v=192"></script>
+    <script src="config.js?v=193"></script>
+    <script src="assets/app.js?v=193"></script>
     <script>
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=192')
+          navigator.serviceWorker.register('./sw.js?v=193')
             .then(reg => {
               console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
               reg.update();
