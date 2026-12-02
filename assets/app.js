@@ -1440,7 +1440,7 @@ const demoDocuments = [
       maxLeads: Infinity,
       maxProperties: Infinity,
       maxWhatsAppPitches: 500,
-      teamSeats: 3,
+      teamSeats: 2,
       aiMatching: true,
       magicWhatsAppParser: true,
       digitalAgreements: true,
@@ -1696,7 +1696,7 @@ const demoDocuments = [
         price: '₹1,200',
         period: '/ month',
         popular: true,
-        scope: '🌐 All Suburbs & Metros · 3 Seats',
+        scope: '🌐 All Suburbs & Metros · 2 Seats',
         color: '#2563eb',
         borderActive: '#2563eb',
         bgActive: '#eff6ff',
@@ -2633,7 +2633,7 @@ const demoDocuments = [
                   <span class="home-plan-badge">MOST POPULAR</span>
                 </div>
                 <div class="home-plan-price">₹1,200 <span>/ month</span></div>
-                <div class="home-plan-scope">Up to 3 Staff · Unlimited Buyers &amp; Flats</div>
+                <div class="home-plan-scope">Up to 2 Staff · Unlimited Buyers &amp; Flats</div>
                 <div class="home-plan-list">
                   <div><span>✓</span><span>Automatic Buyer ↔ Property Matching</span></div>
                   <div><span>✓</span><span>Paste WhatsApp Messages to Save Properties Fast</span></div>
@@ -4122,7 +4122,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <span style="font-size:11.5px;font-weight:600;color:#64748b;">(₹${getPlanCapabilities().priceMonthly}/mo)</span>
             </div>
             <div style="font-size:12px;color:#64748b;margin-top:2px;">
-              ${getPlanCapabilities().planId === 'starter' ? '📍 1 Local Micro-Market · 1 Seat · 50 Listings & 75 Leads Quota' : (getPlanCapabilities().planId === 'pro' ? '🌐 All Suburbs & Metros · 3 Seats · Unlimited Leads & Stock · AI Matchmaking Active' : '🏢 Multi-Branch Territory Desks · 20 Seats · MahaRERA White-Label Letterhead · 18% GST Invoicing')}
+              ${getPlanCapabilities().planId === 'starter' ? '📍 1 Local Micro-Market · 1 Seat · 50 Listings & 75 Leads Quota' : (getPlanCapabilities().planId === 'pro' ? '🌐 All Suburbs & Metros · 2 Seats · Unlimited Leads & Stock · AI Matchmaking Active' : '🏢 Multi-Branch Territory Desks · 20 Seats · MahaRERA White-Label Letterhead · 18% GST Invoicing')}
             </div>
           </div>
         </div>
@@ -15615,7 +15615,7 @@ Best regards,
         badge: '⚡ Pro Closer',
         baseMonthly: 1200,
         popular: true,
-        scope: '🌐 All Suburbs & Metros · 3 Seats',
+        scope: '🌐 All Suburbs & Metros · 2 Seats',
         features: [
           'UNLIMITED Leads & Inventory across all localities',
           '⚡ AI 2-Way Buyer ↔ Property Matchmaking',
@@ -16470,7 +16470,7 @@ Best regards,
                       <!-- DIRECT OWNER PACKAGE ASSIGNMENT DROPDOWN -->
                       <select class="select" data-change-agent-plan="${a.id}" style="font-size:12px;font-weight:800;padding:6px 10px;border-radius:8px;background:${planBg};color:${planColor};border:1.5px solid ${planBorder};cursor:pointer;width:100%;">
                         <option value="starter" ${pCode === 'starter' ? 'selected' : ''}>✦ Starter Solo (₹600/mo · 1 Seat)</option>
-                        <option value="pro" ${pCode === 'pro' ? 'selected' : ''}>⚡ Pro Closer (₹1,200/mo · 3 Seats)</option>
+                        <option value="pro" ${pCode === 'pro' ? 'selected' : ''}>⚡ Pro Closer (₹1,200/mo · 2 Seats)</option>
                         <option value="agency" ${pCode === 'agency' ? 'selected' : ''}>💎 Agency Elite (₹3,000/mo · 20 Seats)</option>
                       </select>
                     </td>
@@ -16695,7 +16695,7 @@ Best regards,
               <div style="background:#eff6ff;padding:12px;border-radius:10px;border:1.5px solid #bfdbfe;display:flex;justify-content:space-between;align-items:center;">
                 <div>
                   <div style="font-weight:800;color:#1d4ed8;">⚡ Pro Closer (Recommended)</div>
-                  <div style="font-size:11.5px;color:#475569;">3 Seats · Unlimited Listings · AI Matching · Token Receipts</div>
+                  <div style="font-size:11.5px;color:#475569;">2 Seats · Unlimited Listings · AI Matching · Token Receipts</div>
                 </div>
                 <div style="text-align:right;">
                   <div style="font-size:16px;font-weight:850;color:#1d4ed8;">₹1,200 / mo</div>
@@ -16874,7 +16874,7 @@ Best regards,
             <div class="field full">
               <label>Package to Grant (Agent's Choice) *</label>
               <select class="select" name="plan" style="font-weight:750;">
-                <option value="pro" selected>⚡ Pro Closer (₹1,200/mo · 3 Seats · AI Matchmaker)</option>
+                <option value="pro" selected>⚡ Pro Closer (₹1,200/mo · 2 Seats · AI Matchmaker)</option>
                 <option value="agency">💎 Agency Elite (₹3,000/mo · 20 Seats · Multi-Branch)</option>
                 <option value="starter">✦ Starter Solo (₹600/mo · 1 Seat · Local Micro-Market)</option>
               </select>
