@@ -233,10 +233,12 @@
     state.currentPlan = planTier;
     localStorage.setItem('brokerai.currentPlan', planTier);
 
+    const workspaceOwnerEmail = String(clientRow.workspace_owner_email || normalizedEmail).trim().toLowerCase();
     state.user = {
       fullName: clientRow.owner_name || 'Partner Broker',
       role: lockedVerifiedRole,
       email: normalizedEmail,
+      workspaceOwnerEmail,
       phone: clientRow.phone || '',
       agencyName: clientRow.agency_name || 'ReBrokerAI Partner',
       packageTier: planTier
@@ -272,12 +274,20 @@
           localStorage.setItem('brokerai.cleanStart', 'true');
           localStorage.setItem('brokerai.sampleDismissed', 'true');
         } catch {}
+        if (typeof stripSampleDemoDataFromStateAndStorage === 'function') {
+          stripSampleDemoDataFromStateAndStorage();
+        }
         state.notifications = [];
       }
+      try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
+    } else {
       try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
     }
 
     state.authStep = 'EMAIL';
+    if (planTier === 'pro' && !isSuperAdmin && typeof startProCloudSync === 'function') {
+      startProCloudSync({ runMigration: true }).catch(() => {});
+    }
     return { isSuperAdmin, planTier };
   }
 
@@ -441,10 +451,12 @@
 
       state.currentPlan = tier;
       state.isOwnerAuthenticated = row.role === 'SUPER_ADMIN';
+      const workspaceOwnerEmail = String(row.workspace_owner_email || email).trim().toLowerCase();
       state.user = {
         ...state.user,
         fullName: row.owner_name || state.user.fullName,
         role: row.role || state.user.role,
+        workspaceOwnerEmail,
         phone: row.phone || state.user.phone,
         agencyName: row.agency_name || state.user.agencyName,
         packageTier: tier
@@ -459,14 +471,24 @@
       localStorage.setItem('brokerai.currentPlan', tier);
       localStorage.setItem('brokerai.user', JSON.stringify(state.user));
       localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
-      if (state.isOwnerAuthenticated) localStorage.setItem('brokerai.owner_auth', 'true');
-      else {
+      if (state.isOwnerAuthenticated) {
+        localStorage.setItem('brokerai.owner_auth', 'true');
+        localStorage.setItem('brokerai.lastAccountEmail', email);
+      } else {
         localStorage.removeItem('brokerai.owner_auth');
         const prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
         if (localStorage.getItem('brokerai.cleanStart') !== 'true' || (prevEmail && prevEmail !== email)) {
           clearWorkspaceToEmpty();
+        } else {
+          if (typeof stripSampleDemoDataFromStateAndStorage === 'function') {
+            stripSampleDemoDataFromStateAndStorage();
+          }
+          state.notifications = [];
         }
         localStorage.setItem('brokerai.lastAccountEmail', email);
+      }
+      if (tier === 'pro' && typeof startProCloudSync === 'function') {
+        startProCloudSync({ runMigration: true }).catch(() => {});
       }
       if (typeof render === 'function') render();
     } catch (err) {
@@ -500,6 +522,1045 @@
       }
     }
   }
+
+  // ==========================================================================
+  // ZERO-KNOWLEDGE CLIENT-SIDE END-TO-END ENCRYPTION (AES-256-GCM · WEB CRYPTO)
+  // ==========================================================================
+  const E2EE_KDF_ITER = 250000;
+  const E2EE_LOCAL_KEYS = [
+    { lsKey: 'brokerai.leads', stateKey: 'leads' },
+    { lsKey: 'brokerai.properties', stateKey: 'properties' },
+    { lsKey: 'brokerai.visits', stateKey: 'visits' },
+    { lsKey: 'brokerai.deals', stateKey: 'deals' },
+    { lsKey: 'brokerai.documents', stateKey: 'documents' },
+    { lsKey: 'brokerai.commissions', stateKey: 'commissions' },
+    { lsKey: 'brokerai.followUps', stateKey: 'followUps' },
+    { lsKey: 'brokerai.teamRoster', stateKey: null },
+    { lsKey: 'brokerai.branchDesks', stateKey: null }
+  ];
+
+  let e2eeSessionPass = null;
+  const e2eeDerivedKeys = new Map();
+  let e2eePendingCloudRows = null;
+  let e2eeEncryptLocalTimer = null;
+
+  function bytesToB64(uint8) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < uint8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, uint8.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(String(b64 || ''));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function getE2EEOwnerScope() {
+    try {
+      if (typeof getProWorkspaceOwnerEmail === 'function') {
+        const em = getProWorkspaceOwnerEmail();
+        if (em) return em;
+      }
+      if (state?.user?.email) return String(state.user.workspaceOwnerEmail || state.user.email).trim().toLowerCase();
+    } catch {}
+    return 'local';
+  }
+
+  function getE2EEMeta() {
+    try {
+      const raw = localStorage.getItem(`brokerai.e2eeMeta.${getE2EEOwnerScope()}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveE2EEMeta(meta) {
+    try {
+      const k = `brokerai.e2eeMeta.${getE2EEOwnerScope()}`;
+      if (meta) localStorage.setItem(k, JSON.stringify(meta));
+      else localStorage.removeItem(k);
+    } catch {}
+  }
+
+  function getSessionE2EEPass() {
+    if (e2eeSessionPass) return e2eeSessionPass;
+    const scope = getE2EEOwnerScope();
+    try {
+      const saved = sessionStorage.getItem(`brokerai.e2eeSession.${scope}`);
+      if (saved) {
+        e2eeSessionPass = saved;
+        return saved;
+      }
+    } catch {}
+    try {
+      const remembered = localStorage.getItem(`brokerai.e2eeDeviceKey.${scope}`);
+      if (remembered) {
+        e2eeSessionPass = remembered;
+        try { sessionStorage.setItem(`brokerai.e2eeSession.${scope}`, remembered); } catch {}
+        return remembered;
+      }
+    } catch {}
+    return null;
+  }
+
+  function setSessionE2EEPass(pass, rememberDevice = null) {
+    e2eeSessionPass = pass || null;
+    const scope = getE2EEOwnerScope();
+    try {
+      const k = `brokerai.e2eeSession.${scope}`;
+      if (pass) sessionStorage.setItem(k, pass);
+      else sessionStorage.removeItem(k);
+    } catch {}
+    try {
+      const dk = `brokerai.e2eeDeviceKey.${scope}`;
+      if (!pass) {
+        localStorage.removeItem(dk);
+      } else {
+        const shouldRemember = rememberDevice !== null ? Boolean(rememberDevice) : Boolean(getE2EEMeta()?.rememberDevice);
+        if (shouldRemember) localStorage.setItem(dk, pass);
+        else if (rememberDevice === false) localStorage.removeItem(dk);
+      }
+    } catch {}
+  }
+
+  function clearE2EERuntime() {
+    e2eeSessionPass = null;
+    e2eeDerivedKeys.clear();
+    e2eePendingCloudRows = null;
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith('brokerai.e2eeSession.')) sessionStorage.removeItem(k);
+      });
+    } catch {}
+    try {
+      Object.keys(localStorage).forEach(k => {
+        if (k.startsWith('brokerai.e2eeDeviceKey.')) localStorage.removeItem(k);
+      });
+    } catch {}
+    if (typeof state !== 'undefined' && state) state.e2eeLocked = false;
+  }
+
+  function hasEncryptedLocalRecords() {
+    try {
+      return E2EE_LOCAL_KEYS.some(({ lsKey }) => {
+        const raw = localStorage.getItem(lsKey);
+        if (!raw) return false;
+        const p = JSON.parse(raw);
+        return Boolean(p && !Array.isArray(p) && p._e2ee === true);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function isE2EEEnabled() {
+    return Boolean(getE2EEMeta()?.enabled || hasEncryptedLocalRecords() || state?.e2eeLocked);
+  }
+
+  function isE2EEUnlocked() {
+    if (!isE2EEEnabled()) return true;
+    return Boolean(getSessionE2EEPass()) && !state?.e2eeLocked;
+  }
+
+  function getWebCryptoSubtle() {
+    const c = (typeof window !== 'undefined' && window.crypto) ? window.crypto : (typeof globalThis !== 'undefined' ? globalThis.crypto : null);
+    if (!c || !c.subtle) throw new Error('Web Crypto AES-256-GCM requires HTTPS or modern browser.');
+    return { cryptoObj: c, subtle: c.subtle };
+  }
+
+  async function deriveE2EEKey(passphrase, saltB64, iter = E2EE_KDF_ITER) {
+    const cacheKey = `${passphrase}::${saltB64}::${iter}`;
+    if (e2eeDerivedKeys.has(cacheKey)) return e2eeDerivedKeys.get(cacheKey);
+    const { subtle } = getWebCryptoSubtle();
+    const enc = new TextEncoder();
+    const baseKey = await subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+    const aesKey = await subtle.deriveKey(
+      { name: 'PBKDF2', salt: b64ToBytes(saltB64), iterations: iter, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+    e2eeDerivedKeys.set(cacheKey, aesKey);
+    return aesKey;
+  }
+
+  async function e2eeEncryptObject(plainObj, passphraseOverride = null) {
+    if (plainObj && typeof plainObj === 'object' && plainObj._e2ee === true) return plainObj;
+    const pass = passphraseOverride || getSessionE2EEPass();
+    const meta = getE2EEMeta();
+    if (!pass || (!meta?.enabled && !passphraseOverride)) return plainObj;
+    const { cryptoObj, subtle } = getWebCryptoSubtle();
+    let saltB64 = meta?.salt;
+    if (!saltB64) {
+      const saltBytes = new Uint8Array(16);
+      cryptoObj.getRandomValues(saltBytes);
+      saltB64 = bytesToB64(saltBytes);
+      saveE2EEMeta({ ...(meta || {}), enabled: true, salt: saltB64, alg: 'AES-256-GCM', iter: E2EE_KDF_ITER });
+    }
+    const key = await deriveE2EEKey(pass, saltB64, meta?.iter || E2EE_KDF_ITER);
+    const iv = new Uint8Array(12);
+    cryptoObj.getRandomValues(iv);
+    const ptBytes = new TextEncoder().encode(JSON.stringify(plainObj));
+    const ctBuf = await subtle.encrypt({ name: 'AES-GCM', iv }, key, ptBytes);
+    return {
+      _e2ee: true,
+      v: 1,
+      alg: 'AES-256-GCM',
+      kdf: 'PBKDF2-SHA256',
+      iter: meta?.iter || E2EE_KDF_ITER,
+      salt: saltB64,
+      iv: bytesToB64(iv),
+      ct: bytesToB64(new Uint8Array(ctBuf))
+    };
+  }
+
+  async function e2eeDecryptObject(envelope, passphraseOverride = null) {
+    if (!envelope || typeof envelope !== 'object' || envelope._e2ee !== true) return envelope;
+    const pass = passphraseOverride || getSessionE2EEPass();
+    if (!pass) {
+      const err = new Error('E2EE_LOCKED');
+      err.code = 'E2EE_LOCKED';
+      throw err;
+    }
+    const { subtle } = getWebCryptoSubtle();
+    const key = await deriveE2EEKey(pass, envelope.salt, envelope.iter || E2EE_KDF_ITER);
+    const ptBuf = await subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBytes(envelope.iv) },
+      key,
+      b64ToBytes(envelope.ct)
+    );
+    return JSON.parse(new TextDecoder().decode(ptBuf));
+  }
+
+  async function encryptAllLocalCollectionsIfE2EE() {
+    if (!isE2EEEnabled() || !isE2EEUnlocked()) return;
+    const pass = getSessionE2EEPass();
+    if (!pass) return;
+    for (const { lsKey, stateKey } of E2EE_LOCAL_KEYS) {
+      try {
+        let dataArr = null;
+        if (stateKey && Array.isArray(state?.[stateKey])) {
+          dataArr = state[stateKey];
+        } else {
+          const raw = localStorage.getItem(lsKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) dataArr = parsed;
+          }
+        }
+        if (Array.isArray(dataArr)) {
+          const env = await e2eeEncryptObject(dataArr, pass);
+          localStorage.setItem(lsKey, JSON.stringify(env));
+          if (lsKey === 'brokerai.visits') localStorage.setItem('brokerai.siteVisits', JSON.stringify(env));
+          if (lsKey === 'brokerai.followUps') localStorage.setItem('brokerai.followups', JSON.stringify(env));
+        }
+      } catch {}
+    }
+  }
+
+  function scheduleE2EELocalSweep() {
+    if (!isE2EEEnabled() || !isE2EEUnlocked()) return;
+    if (e2eeEncryptLocalTimer) clearTimeout(e2eeEncryptLocalTimer);
+    e2eeEncryptLocalTimer = setTimeout(() => {
+      encryptAllLocalCollectionsIfE2EE().catch(() => {});
+    }, 80);
+  }
+
+  async function decryptAllLocalCollectionsFromE2EE(passphraseOverride = null) {
+    const pass = passphraseOverride || getSessionE2EEPass();
+    if (!pass) return { locked: true };
+    let decryptedAny = false;
+    let firstSalt = getE2EEMeta()?.salt || null;
+    for (const { lsKey, stateKey } of E2EE_LOCAL_KEYS) {
+      try {
+        const raw = localStorage.getItem(lsKey);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (parsed && !Array.isArray(parsed) && parsed._e2ee === true) {
+          if (!firstSalt && parsed.salt) firstSalt = parsed.salt;
+          const plainArr = await e2eeDecryptObject(parsed, pass);
+          if (Array.isArray(plainArr)) {
+            const cleaned = plainArr.filter(x => !(typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(x)));
+            if (stateKey && state) state[stateKey] = cleaned;
+            decryptedAny = true;
+          }
+        }
+      } catch (err) {
+        if (err?.code === 'E2EE_LOCKED') return { locked: true };
+        return { error: 'Incorrect Workspace Encryption Passphrase' };
+      }
+    }
+    if (firstSalt && !getE2EEMeta()?.salt) {
+      saveE2EEMeta({ enabled: true, salt: firstSalt, alg: 'AES-256-GCM', iter: E2EE_KDF_ITER });
+    }
+    if (state) state.e2eeLocked = false;
+    return { unlocked: true, decryptedAny };
+  }
+
+  function generateRecoveryPassphrase() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const { cryptoObj } = getWebCryptoSubtle();
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    const parts = [];
+    for (let i = 0; i < 4; i++) {
+      let grp = '';
+      for (let j = 0; j < 4; j++) grp += chars[bytes[i * 4 + j] % chars.length];
+      parts.push(grp);
+    }
+    return `RBA-${parts.join('-')}`;
+  }
+
+  function downloadE2EERecoveryFile(passphrase) {
+    const agency = state?.agencySettings?.agencyName || state?.user?.agencyName || 'ReBrokerAI Agency';
+    const email = state?.user?.email || 'broker';
+    const txt = [
+      'REBROKERAI — ZERO-KNOWLEDGE ENCRYPTION RECOVERY KEY',
+      '===================================================',
+      `Agency: ${agency}`,
+      `Account: ${email}`,
+      `Algorithm: AES-256-GCM + PBKDF2-SHA256 (${E2EE_KDF_ITER} iterations)`,
+      `Generated: ${new Date().toISOString()}`,
+      '',
+      'YOUR WORKSPACE ENCRYPTION PASSPHRASE / RECOVERY KEY:',
+      `  ${passphrase}`,
+      '',
+      'IMPORTANT:',
+      '- Keep this key private and stored safely (password manager or printed copy).',
+      '- ReBrokerAI and Supabase store ONLY unreadable AES-256-GCM ciphertext.',
+      '- If this passphrase is lost, nobody can decrypt your cloud records.',
+      '- On Pro Closer (2 seats), share this passphrase only with your trusted Seat 2 staff.'
+    ].join('\n');
+    try {
+      const uri = 'data:text/plain;charset=utf-8,' + encodeURIComponent(txt);
+      const a = document.createElement('a');
+      a.href = uri;
+      a.download = `ReBrokerAI-E2EE-Recovery-Key-${email.replace(/[^a-z0-9]/gi, '_')}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {}
+  }
+
+  async function enableWorkspaceE2EE(passphrase, options = {}) {
+    const pass = String(passphrase || '').trim();
+    if (pass.length < 6) throw new Error('Passphrase must be at least 6 characters.');
+    const rememberDevice = options.rememberDevice !== false;
+    const { cryptoObj } = getWebCryptoSubtle();
+    const saltBytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(saltBytes);
+    const saltB64 = bytesToB64(saltBytes);
+    saveE2EEMeta({ enabled: true, salt: saltB64, alg: 'AES-256-GCM', iter: E2EE_KDF_ITER, rememberDevice, enabledAt: new Date().toISOString() });
+    setSessionE2EEPass(pass, rememberDevice);
+    if (state) state.e2eeLocked = false;
+
+    const probeEnv = await e2eeEncryptObject({ ok: true }, pass);
+    const probeDec = await e2eeDecryptObject(probeEnv, pass);
+    if (!probeDec?.ok) throw new Error('Web Crypto verification failed.');
+
+    await encryptAllLocalCollectionsIfE2EE();
+
+    let cloudUploaded = 0;
+    if (options.reuploadCloud !== false && typeof isProCloserUser === 'function' && isProCloserUser()) {
+      for (const col of Object.keys(PRO_SYNC_COLLECTIONS)) {
+        const items = readLocalCollectionForPro(col);
+        for (const item of items) {
+          if (!item || item.id === undefined || item.id === null) continue;
+          if (typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(item)) continue;
+          const res = await pushProRecordToCloud(col, item, { forceOverwrite: true });
+          if (res?.synced) cloudUploaded++;
+        }
+      }
+    }
+    return { enabled: true, salt: saltB64, cloudUploaded };
+  }
+
+  async function unlockWorkspaceE2EE(passphrase, options = {}) {
+    const pass = String(passphrase || '').trim();
+    if (!pass) return { ok: false, error: 'Enter your Workspace Encryption Passphrase.' };
+    const rememberDevice = options.rememberDevice !== undefined ? Boolean(options.rememberDevice) : Boolean(getE2EEMeta()?.rememberDevice ?? true);
+
+    // Verify against pending cloud ciphertext if present
+    if (Array.isArray(e2eePendingCloudRows)) {
+      const sampleRow = e2eePendingCloudRows.find(r => r && !r.deleted && r.payload && r.payload._e2ee === true);
+      if (sampleRow) {
+        try {
+          await e2eeDecryptObject(sampleRow.payload, pass);
+        } catch {
+          return { ok: false, error: 'Incorrect Workspace Encryption Passphrase.' };
+        }
+        if (sampleRow.payload.salt) {
+          saveE2EEMeta({ enabled: true, salt: sampleRow.payload.salt, alg: 'AES-256-GCM', iter: sampleRow.payload.iter || E2EE_KDF_ITER, rememberDevice });
+        }
+      }
+    }
+
+    const localRes = await decryptAllLocalCollectionsFromE2EE(pass);
+    if (localRes?.error) return { ok: false, error: localRes.error };
+
+    const curMeta = getE2EEMeta();
+    if (curMeta) saveE2EEMeta({ ...curMeta, rememberDevice });
+    setSessionE2EEPass(pass, rememberDevice);
+    if (state) state.e2eeLocked = false;
+
+    if (Array.isArray(e2eePendingCloudRows) && typeof pullProWorkspaceFromCloud === 'function') {
+      const rows = e2eePendingCloudRows;
+      e2eePendingCloudRows = null;
+      await pullProWorkspaceFromCloud(rows);
+    }
+    await encryptAllLocalCollectionsIfE2EE();
+    return { ok: true };
+  }
+
+  function lockWorkspaceE2EENow() {
+    if (!isE2EEEnabled()) return;
+    setSessionE2EEPass(null);
+    e2eeDerivedKeys.clear();
+    if (state) {
+      state.e2eeLocked = true;
+      ['leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'followUps'].forEach(k => {
+        state[k] = [];
+      });
+    }
+    if (typeof render === 'function') render();
+  }
+
+  async function disableWorkspaceE2EE(passphrase) {
+    const pass = String(passphrase || '').trim();
+    if (!pass) return { ok: false, error: 'Enter your current passphrase to decrypt and disable E2EE.' };
+    const test = await unlockWorkspaceE2EE(pass);
+    if (!test.ok) return test;
+
+    saveE2EEMeta(null);
+    setSessionE2EEPass(null);
+    e2eeDerivedKeys.clear();
+    if (state) state.e2eeLocked = false;
+
+    for (const { lsKey, stateKey } of E2EE_LOCAL_KEYS) {
+      try {
+        if (stateKey && Array.isArray(state?.[stateKey])) {
+          localStorage.setItem(lsKey, JSON.stringify(state[stateKey]));
+        }
+      } catch {}
+    }
+
+    if (typeof isProCloserUser === 'function' && isProCloserUser()) {
+      for (const col of Object.keys(PRO_SYNC_COLLECTIONS)) {
+        const items = readLocalCollectionForPro(col);
+        for (const item of items) {
+          if (!item || item.id === undefined || item.id === null) continue;
+          if (typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(item)) continue;
+          await pushProRecordToCloud(col, item, { forceOverwrite: true });
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  // ==========================================================================
+  // PRO CLOSER REAL-TIME CLOUD SYNC ENGINE (PRO PACKAGE ONLY)
+  // ==========================================================================
+  const PRO_SYNC_COLLECTIONS = {
+    leads: { stateKey: 'leads', lsKey: 'brokerai.leads', label: 'Leads' },
+    properties: { stateKey: 'properties', lsKey: 'brokerai.properties', label: 'Properties' },
+    visits: { stateKey: 'visits', lsKey: 'brokerai.visits', label: 'Site Visits' },
+    deals: { stateKey: 'deals', lsKey: 'brokerai.deals', label: 'Deals' },
+    documents: { stateKey: 'documents', lsKey: 'brokerai.documents', label: 'Documents' },
+    commissions: { stateKey: 'commissions', lsKey: 'brokerai.commissions', label: 'Commissions' },
+    team_roster: { stateKey: null, lsKey: 'brokerai.teamRoster', label: 'Team Roster' }
+  };
+
+  let proSyncTimer = null;
+  let proSyncInFlight = false;
+  let proOnlineListenerBound = false;
+
+  function getCurrentPlanIdSafe() {
+    try {
+      const cap = typeof getPlanCapabilities === 'function' ? getPlanCapabilities() : null;
+      if (cap?.planId) return cap.planId;
+    } catch {}
+    const raw = String(lockedVerifiedPlan || state?.user?.plan || '').trim().toLowerCase();
+    if (raw === 'pro' || raw === 'pro_closer') return 'pro';
+    if (raw === 'agency' || raw === 'agency_elite') return 'agency';
+    return 'starter';
+  }
+
+  function isProCloserUser() {
+    return !!(
+      state?.token &&
+      state?.user?.email &&
+      state?.user?.role !== 'SUPER_ADMIN' &&
+      !state?.isOwnerAuthenticated &&
+      getCurrentPlanIdSafe() === 'pro'
+    );
+  }
+
+  function getProWorkspaceOwnerEmail() {
+    if (!state?.user?.email) return '';
+    return String(state.user.workspaceOwnerEmail || state.user.email).trim().toLowerCase();
+  }
+
+  function isProWorkspaceOwner() {
+    if (!isProCloserUser()) return true;
+    const me = String(state?.user?.email || '').trim().toLowerCase();
+    const owner = getProWorkspaceOwnerEmail();
+    return !owner || me === owner;
+  }
+
+  function getProSyncStorageKey(prefix) {
+    const owner = getProWorkspaceOwnerEmail() || 'default';
+    return `brokerai.${prefix}.${owner}`;
+  }
+
+  function getProSyncMeta() {
+    try {
+      const raw = localStorage.getItem(getProSyncStorageKey('proSyncMeta'));
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function saveProSyncMeta(meta) {
+    try {
+      localStorage.setItem(getProSyncStorageKey('proSyncMeta'), JSON.stringify(meta || {}));
+    } catch {}
+  }
+
+  function getProSyncQueue() {
+    try {
+      const raw = localStorage.getItem(getProSyncStorageKey('proSyncQueue'));
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveProSyncQueue(queue) {
+    try {
+      localStorage.setItem(getProSyncStorageKey('proSyncQueue'), JSON.stringify(queue || []));
+    } catch {}
+  }
+
+  function enqueueProSyncOp(op) {
+    if (!isProCloserUser()) return;
+    const queue = getProSyncQueue();
+    const key = `${op.collection}::${String(op.recordId)}`;
+    const filtered = queue.filter(q => `${q.collection}::${String(q.recordId)}` !== key);
+    filtered.push({
+      collection: op.collection,
+      recordId: String(op.recordId),
+      payload: op.payload || {},
+      deleted: !!op.deleted,
+      expectedVersion: op.expectedVersion ?? null,
+      queuedAt: new Date().toISOString()
+    });
+    saveProSyncQueue(filtered);
+  }
+
+  function updateProSyncStatusUI(status, detail = '') {
+    if (!state.proSync) state.proSync = { status: 'IDLE', lastSyncAt: null, lastError: null, pendingCount: 0, conflicts: [] };
+    state.proSync.status = status;
+    state.proSync.pendingCount = getProSyncQueue().length;
+    if (status === 'SYNCED') {
+      state.proSync.lastSyncAt = new Date().toISOString();
+      state.proSync.lastError = null;
+    } else if (status === 'ERROR' || status === 'OFFLINE') {
+      state.proSync.lastError = detail || state.proSync.lastError;
+    }
+
+    const pill = document.querySelector('#topbar-pro-sync-pill');
+    if (pill) {
+      const pending = state.proSync.pendingCount;
+      let label = 'Cloud Synced';
+      let bg = '#ecfdf5';
+      let color = '#047857';
+      let border = '#a7f3d0';
+      if (status === 'SYNCING') {
+        label = 'Syncing...';
+        bg = '#eff6ff';
+        color = '#1d4ed8';
+        border = '#bfdbfe';
+      } else if (status === 'OFFLINE' || pending > 0) {
+        label = pending > 0 ? `Offline (${pending} queued)` : 'Offline';
+        bg = '#fffbeb';
+        color = '#b45309';
+        border = '#fde68a';
+      } else if (status === 'ERROR') {
+        label = 'Sync Retry';
+        bg = '#fef2f2';
+        color = '#b91c1c';
+        border = '#fecaca';
+      } else if (status === 'E2EE_LOCKED') {
+        label = 'Unlock Encrypted Sync';
+        bg = '#fffbeb';
+        color = '#b45309';
+        border = '#fde68a';
+      } else if (status === 'CONFLICT') {
+        label = 'Conflict Resolved';
+        bg = '#fef3c7';
+        color = '#92400e';
+        border = '#fcd34d';
+      }
+      pill.textContent = `☁️ ${label}`;
+      pill.style.background = bg;
+      pill.style.color = color;
+      pill.style.borderColor = border;
+    }
+
+    const syncLastEl = document.querySelector('#sync-last-time');
+    if (syncLastEl && isProCloserUser()) {
+      if (status === 'SYNCING') syncLastEl.textContent = 'Syncing with Supabase...';
+      else if (status === 'SYNCED') syncLastEl.textContent = `Synced (${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })})`;
+      else if (status === 'OFFLINE') syncLastEl.textContent = `Offline · ${state.proSync.pendingCount} queued`;
+      else if (status === 'ERROR') syncLastEl.textContent = `Retry pending (${detail || 'Network'})`;
+    }
+    const statusBadge = document.querySelector('#pro-sync-status-badge');
+    if (statusBadge && isProCloserUser()) {
+      if (status === 'SYNCING') statusBadge.textContent = '🔄 SYNCING';
+      else if (status === 'OFFLINE') statusBadge.textContent = `⏳ OFFLINE (${state.proSync.pendingCount} QUEUED)`;
+      else if (status === 'ERROR') statusBadge.textContent = '⚠️ RETRY NEEDED';
+      else statusBadge.textContent = '● SUPABASE CLOUD SYNCED';
+    }
+  }
+
+  function readLocalCollectionForPro(collection) {
+    const cfg = PRO_SYNC_COLLECTIONS[collection];
+    if (!cfg) return [];
+    if (cfg.stateKey && Array.isArray(state[cfg.stateKey])) {
+      return state[cfg.stateKey];
+    }
+    try {
+      const saved = localStorage.getItem(cfg.lsKey);
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeLocalCollectionForPro(collection, arr) {
+    const cfg = PRO_SYNC_COLLECTIONS[collection];
+    if (!cfg) return;
+    const clean = Array.isArray(arr) ? arr : [];
+    if (cfg.stateKey) state[cfg.stateKey] = clean;
+    try {
+      if (isE2EEEnabled() && isE2EEUnlocked()) {
+        scheduleE2EELocalSweep();
+      } else if (!state?.e2eeLocked) {
+        localStorage.setItem(cfg.lsKey, JSON.stringify(clean));
+      }
+    } catch {}
+  }
+
+  function isOfflineNow() {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+  }
+
+  function getProRecordUpdatedTs(rec) {
+    if (!rec) return 0;
+    const candidate = rec.updatedAt || rec._cloudUpdatedAt || rec.verifiedAt || rec.createdAt || 0;
+    const ts = new Date(candidate).getTime();
+    return Number.isFinite(ts) ? ts : 0;
+  }
+
+  async function pushProRecordToCloud(collection, record, options = {}) {
+    const rawRecordId = options.rawRecordId ?? record?.id;
+    if (!isProCloserUser() || !PRO_SYNC_COLLECTIONS[collection] || !record || rawRecordId === undefined || rawRecordId === null) {
+      return { skipped: true };
+    }
+    if (isE2EEEnabled() && !isE2EEUnlocked() && record._e2ee !== true) {
+      updateProSyncStatusUI('E2EE_LOCKED', 'Unlock encryption key to sync');
+      return { queued: false, locked: true };
+    }
+    const recordId = String(rawRecordId);
+    const deleted = !!options.deleted;
+    const nowIso = new Date().toISOString();
+    const expectedVersion = (typeof record._syncVersion === 'number' && !options.forceOverwrite) ? record._syncVersion : null;
+    const prepared = record._e2ee === true ? record : {
+      ...record,
+      id: record.id,
+      updatedAt: record.updatedAt || nowIso,
+      updatedByDevice: getDeviceSignature()
+    };
+    const wirePayload = (prepared._e2ee === true)
+      ? prepared
+      : (isE2EEEnabled() && isE2EEUnlocked() ? await e2eeEncryptObject(prepared) : prepared);
+
+    if (isOfflineNow()) {
+      enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
+      updateProSyncStatusUI('OFFLINE', 'Device offline');
+      return { queued: true, offline: true };
+    }
+
+    try {
+      updateProSyncStatusUI('SYNCING');
+      const res = await supabaseRequest('/rest/v1/rpc/sync_pro_workspace_record', {
+        method: 'POST',
+        bearerToken: state.token,
+        body: {
+          p_collection: collection,
+          p_record_id: recordId,
+          p_payload: wirePayload,
+          p_deleted: deleted,
+          p_expected_version: expectedVersion,
+          p_device_id: getDeviceSignature()
+        }
+      });
+
+      const result = Array.isArray(res) ? res[0] : res;
+      if (result?.status === 'conflict' && result?.record) {
+        let serverRec = result.record.payload || {};
+        if (serverRec?._e2ee === true) {
+          try {
+            serverRec = await e2eeDecryptObject(serverRec);
+          } catch {
+            if (state) state.e2eeLocked = true;
+            updateProSyncStatusUI('E2EE_LOCKED', 'Unlock E2EE passphrase');
+            return { conflict: true, locked: true, record: result.record };
+          }
+        }
+        const mergedCloud = {
+          ...serverRec,
+          id: serverRec.id ?? rawRecordId,
+          _syncVersion: result.record.version,
+          _cloudUpdatedAt: result.record.updated_at
+        };
+        const currentList = readLocalCollectionForPro(collection);
+        if (result.record.deleted) {
+          writeLocalCollectionForPro(collection, currentList.filter(x => String(x.id) !== recordId));
+        } else {
+          const idx = currentList.findIndex(x => String(x.id) === recordId);
+          if (idx !== -1) currentList[idx] = mergedCloud;
+          else currentList.unshift(mergedCloud);
+          writeLocalCollectionForPro(collection, currentList);
+        }
+        if (!state.proSync) state.proSync = { conflicts: [] };
+        state.proSync.conflicts = state.proSync.conflicts || [];
+        state.proSync.conflicts.unshift({
+          collection,
+          recordId,
+          serverVersion: result.record.version,
+          detectedAt: nowIso
+        });
+        updateProSyncStatusUI('CONFLICT', `Server v${result.record.version} kept for ${recordId}`);
+        if (typeof showToast === 'function') {
+          showToast(`⚠️ Newer edit detected from another device (${PRO_SYNC_COLLECTIONS[collection].label} #${recordId}). Cloud v${result.record.version} loaded cleanly.`, 'warning');
+        }
+        return { conflict: true, record: result.record };
+      }
+
+      if (!deleted && result?.record) {
+        const list = readLocalCollectionForPro(collection);
+        const idx = list.findIndex(x => String(x.id) === recordId);
+        if (idx !== -1) {
+          list[idx] = {
+            ...list[idx],
+            _syncVersion: result.record.version,
+            _cloudUpdatedAt: result.record.updated_at
+          };
+          writeLocalCollectionForPro(collection, list);
+        }
+      }
+
+      // Drop matching item from offline queue if previously queued
+      const q = getProSyncQueue().filter(op => `${op.collection}::${String(op.recordId)}` !== `${collection}::${recordId}`);
+      saveProSyncQueue(q);
+      updateProSyncStatusUI(q.length ? 'OFFLINE' : 'SYNCED');
+      return { synced: true, version: result?.record?.version || 1 };
+    } catch (err) {
+      enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
+      updateProSyncStatusUI(isOfflineNow() ? 'OFFLINE' : 'ERROR', err?.message || 'Sync error');
+      return { queued: true, error: err?.message || 'Network error' };
+    }
+  }
+
+  async function deleteProRecord(collection, recordId) {
+    const cfg = PRO_SYNC_COLLECTIONS[collection];
+    if (!cfg) return;
+    const list = readLocalCollectionForPro(collection);
+    const existing = list.find(x => String(x.id) === String(recordId)) || { id: recordId };
+    const nextList = list.filter(x => String(x.id) !== String(recordId));
+    writeLocalCollectionForPro(collection, nextList);
+    if (isProCloserUser()) {
+      await pushProRecordToCloud(collection, { ...existing, updatedAt: new Date().toISOString() }, { deleted: true });
+    }
+  }
+
+  async function flushProSyncQueue() {
+    if (!isProCloserUser()) return { flushed: 0, remaining: 0 };
+    if (isOfflineNow()) {
+      updateProSyncStatusUI('OFFLINE', 'Waiting for network');
+      return { flushed: 0, remaining: getProSyncQueue().length };
+    }
+    const queue = getProSyncQueue();
+    if (!queue.length) return { flushed: 0, remaining: 0 };
+
+    let flushed = 0;
+    for (const op of queue) {
+      const res = await pushProRecordToCloud(op.collection, op.payload, {
+        deleted: op.deleted,
+        rawRecordId: op.recordId,
+        forceOverwrite: op.expectedVersion === null
+      });
+      if (res?.synced || res?.conflict) flushed += 1;
+      else break;
+    }
+    return { flushed, remaining: getProSyncQueue().length };
+  }
+
+  async function fetchProCloudRows() {
+    const owner = getProWorkspaceOwnerEmail();
+    if (!owner || !isProCloserUser()) return [];
+    const rows = await supabaseRequest(
+      `/rest/v1/pro_workspace_records?workspace_owner=eq.${encodeURIComponent(owner)}&select=collection,record_id,payload,deleted,version,updated_at,updated_by_device`,
+      { method: 'GET', bearerToken: state.token }
+    );
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  async function migrateLocalDataToProCloud(cloudRowsCache = null) {
+    if (!isProCloserUser()) return { skipped: true };
+    const meta = getProSyncMeta();
+    const owner = getProWorkspaceOwnerEmail();
+    const migrationKey = `migrated_${owner}_v1`;
+    if (meta[migrationKey]?.completed) {
+      return { alreadyCompleted: true, uploaded: 0 };
+    }
+
+    const cloudRows = Array.isArray(cloudRowsCache) ? cloudRowsCache : await fetchProCloudRows();
+    const cloudMap = new Map();
+    cloudRows.forEach(r => {
+      cloudMap.set(`${r.collection}::${String(r.record_id)}`, r);
+    });
+
+    const collectionsToMigrate = ['leads', 'properties', 'visits', 'deals', 'documents'];
+    let uploaded = 0;
+    let skippedCloudNewer = 0;
+
+    for (const col of collectionsToMigrate) {
+      const localItems = readLocalCollectionForPro(col);
+      for (const item of localItems) {
+        if (!item || item.id === undefined || item.id === null) continue;
+        // Never upload untouched sample fallback entries marked purely as demo
+        if (typeof isSampleDemoRecord === 'function' ? isSampleDemoRecord(item) : item._isSampleDemo === true) continue;
+        const key = `${col}::${String(item.id)}`;
+        const cloudRow = cloudMap.get(key);
+        if (cloudRow) {
+          // Do not overwrite newer cloud records or re-import deleted cloud items
+          const cloudTs = new Date(cloudRow.updated_at || 0).getTime();
+          const localTs = getProRecordUpdatedTs(item);
+          if (cloudRow.deleted || cloudTs >= localTs || item._syncVersion >= cloudRow.version) {
+            skippedCloudNewer += 1;
+            continue;
+          }
+        }
+        const pushRes = await pushProRecordToCloud(col, item, { forceOverwrite: !cloudRow });
+        if (pushRes?.synced) uploaded += 1;
+        else if (pushRes?.queued) {
+          // Do not mark migration completed until confirmed uploaded
+          return { completed: false, uploaded, skippedCloudNewer, queued: true };
+        }
+      }
+    }
+
+    // Verify uploaded records exist in cloud before marking complete
+    if (uploaded > 0) {
+      const verifyRows = await fetchProCloudRows();
+      const verifySet = new Set(verifyRows.map(r => `${r.collection}::${String(r.record_id)}`));
+      for (const col of collectionsToMigrate) {
+        const localItems = readLocalCollectionForPro(col);
+        for (const item of localItems) {
+          if (!item || item.id === undefined || item.id === null) continue;
+          const k = `${col}::${String(item.id)}`;
+          if (!cloudMap.has(k) && !verifySet.has(k)) {
+            return { completed: false, uploaded, skippedCloudNewer, verified: false };
+          }
+        }
+      }
+    }
+
+    // Never delete local records; only record verification badge
+    meta[migrationKey] = { completed: true, uploaded, skippedCloudNewer, completedAt: new Date().toISOString() };
+    saveProSyncMeta(meta);
+    return { completed: true, uploaded, skippedCloudNewer, verified: true };
+  }
+
+  async function pullProWorkspaceFromCloud(cloudRowsCache = null) {
+    if (!isProCloserUser()) return { skipped: true };
+    const rows = Array.isArray(cloudRowsCache) ? cloudRowsCache : await fetchProCloudRows();
+    const hasEncryptedCloud = rows.some(r => r && !r.deleted && r.payload && r.payload._e2ee === true);
+    if (hasEncryptedCloud && !getSessionE2EEPass()) {
+      e2eePendingCloudRows = rows;
+      if (state) state.e2eeLocked = true;
+      updateProSyncStatusUI('E2EE_LOCKED', 'Passphrase needed to decrypt');
+      return { locked: true, changed: false, rowCount: rows.length };
+    }
+
+    const byCollection = {};
+    Object.keys(PRO_SYNC_COLLECTIONS).forEach(col => { byCollection[col] = []; });
+    rows.forEach(r => {
+      if (byCollection[r.collection]) byCollection[r.collection].push(r);
+    });
+
+    const queueKeys = new Set(getProSyncQueue().map(q => `${q.collection}::${String(q.recordId)}`));
+    let changed = false;
+
+    for (const col of Object.keys(PRO_SYNC_COLLECTIONS)) {
+      const remoteRows = byCollection[col] || [];
+      const remoteMap = new Map();
+      remoteRows.forEach(r => remoteMap.set(String(r.record_id), r));
+
+      const localList = readLocalCollectionForPro(col);
+      const localMap = new Map();
+      localList.forEach(item => {
+        if (item && item.id !== undefined && item.id !== null) localMap.set(String(item.id), item);
+      });
+
+      const merged = [];
+      const seen = new Set();
+
+      // Apply cloud records first (authoritative unless offline queue has unsynced local edit)
+      for (const r of remoteRows) {
+        const idStr = String(r.record_id);
+        seen.add(idStr);
+        if (queueKeys.has(`${col}::${idStr}`) && localMap.has(idStr)) {
+          merged.push(localMap.get(idStr));
+          continue;
+        }
+        if (r.deleted) {
+          if (localMap.has(idStr)) changed = true;
+          continue;
+        }
+        let plainPayload = r.payload || {};
+        if (plainPayload._e2ee === true) {
+          try {
+            plainPayload = await e2eeDecryptObject(plainPayload);
+          } catch {
+            e2eePendingCloudRows = rows;
+            if (state) state.e2eeLocked = true;
+            updateProSyncStatusUI('E2EE_LOCKED', 'Passphrase needed to decrypt');
+            return { locked: true, wrongKey: true, changed: false, rowCount: rows.length };
+          }
+        }
+        const localRec = localMap.get(idStr);
+        const remoteRec = {
+          ...(plainPayload || {}),
+          id: plainPayload?.id ?? r.record_id,
+          _syncVersion: r.version,
+          _cloudUpdatedAt: r.updated_at
+        };
+        if (typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(remoteRec)) {
+          if (localMap.has(idStr)) changed = true;
+          continue;
+        }
+        if (!localRec || localRec._syncVersion !== remoteRec._syncVersion || localRec._cloudUpdatedAt !== remoteRec._cloudUpdatedAt) {
+          changed = true;
+        }
+        merged.push(remoteRec);
+      }
+
+      // Preserve any local records queued offline or awaiting initial migration
+      for (const item of localList) {
+        if (!item || item.id === undefined || item.id === null) continue;
+        const idStr = String(item.id);
+        if (seen.has(idStr)) continue;
+        if (queueKeys.has(`${col}::${idStr}`) || !item._syncVersion) {
+          merged.push(item);
+        } else {
+          // Previously synced record disappeared from cloud
+          changed = true;
+        }
+      }
+
+      // Sort descending by updatedAt / createdAt / numeric id for clean UI order
+      merged.sort((a, b) => getProRecordUpdatedTs(b) - getProRecordUpdatedTs(a));
+      writeLocalCollectionForPro(col, merged);
+    }
+
+    return { changed, rowCount: rows.length };
+  }
+
+  async function syncProWorkspaceNow(options = {}) {
+    if (!isProCloserUser()) return { skipped: true };
+    if (proSyncInFlight) return { skipped: true, busy: true };
+    if (isOfflineNow()) {
+      updateProSyncStatusUI('OFFLINE', 'Offline mode');
+      return { offline: true };
+    }
+
+    proSyncInFlight = true;
+    updateProSyncStatusUI('SYNCING');
+    try {
+      await flushProSyncQueue();
+      const cloudRows = await fetchProCloudRows();
+      let migrationResult = null;
+      if (options.runMigration) {
+        migrationResult = await migrateLocalDataToProCloud(cloudRows);
+      }
+      const pullResult = await pullProWorkspaceFromCloud(migrationResult?.uploaded ? null : cloudRows);
+      const pending = getProSyncQueue().length;
+      updateProSyncStatusUI(pending > 0 ? 'OFFLINE' : 'SYNCED');
+      if ((pullResult.changed || options.forceRender) && !options.silentRender && typeof render === 'function') {
+        const activeModal = document.querySelector('.modal-backdrop, .drawer-backdrop');
+        if (!activeModal) render();
+      }
+      if (options.manual && typeof showToast === 'function') {
+        showToast(
+          `☁️ Cloud Sync complete: ${(state.leads || []).length} leads, ${(state.properties || []).length} properties, ${(state.deals || []).length} deals.`,
+          'success'
+        );
+      }
+      return { synced: true, migrationResult, pullResult };
+    } catch (err) {
+      updateProSyncStatusUI(isOfflineNow() ? 'OFFLINE' : 'ERROR', err?.message || 'Cloud sync failed');
+      if (options.manual && typeof showToast === 'function') {
+        showToast(`⚠️ Cloud Sync failed (${err?.message || 'Network error'}). Local changes preserved & queued.`, 'error');
+      }
+      return { error: err?.message || 'Cloud sync failed' };
+    } finally {
+      proSyncInFlight = false;
+    }
+  }
+
+  function stopProCloudSync() {
+    if (proSyncTimer) {
+      clearInterval(proSyncTimer);
+      proSyncTimer = null;
+    }
+  }
+
+  async function startProCloudSync(options = {}) {
+    if (!isProCloserUser()) {
+      stopProCloudSync();
+      return { skipped: true };
+    }
+    if (!proOnlineListenerBound && typeof window !== 'undefined') {
+      proOnlineListenerBound = true;
+      window.addEventListener('online', () => {
+        if (isProCloserUser()) syncProWorkspaceNow({ runMigration: true }).catch(() => {});
+      });
+      window.addEventListener('offline', () => {
+        if (isProCloserUser()) updateProSyncStatusUI('OFFLINE', 'Offline');
+      });
+    }
+    stopProCloudSync();
+    proSyncTimer = setInterval(() => {
+      if (isProCloserUser() && !isOfflineNow()) {
+        syncProWorkspaceNow({ runMigration: false }).catch(() => {});
+      }
+    }, 30000);
+    return syncProWorkspaceNow({ runMigration: !!options.runMigration, silentRender: !!options.silentRender });
+  }
+
   
   // Auto-hydrate fresh authentic Thane micro-market pricing on load
   try {
@@ -931,25 +1992,104 @@ const demoDocuments = [
   ];
 
   
+  function isSampleDemoRecord(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item._isSampleDemo === true) return true;
+    const idStr = String(item.id ?? '');
+    if (!idStr) return false;
+    const staticSeedTeamOrDesk = [
+      { id: 'desk-1', name: 'Hiranandani Estate Desk' },
+      { id: 'desk-2', name: 'Majiwada Junction Desk' },
+      { id: 'desk-3', name: 'Kolshet Road Desk' },
+      { id: 'desk-4', name: 'Ghodbunder Commercial Desk' },
+      { id: 'agent-1', email: 'aarav@mehtarealty.in' },
+      { id: 'agent-2', email: 'mohak@mehtarealty.in' },
+      { id: 'agent-3', email: 'pooja@mehtarealty.in' },
+      { id: 'agent-4', email: 'rohan@mehtarealty.in' }
+    ];
+    const pools = [
+      demoLeads,
+      demoProperties,
+      demoFollowUps,
+      demoVisits,
+      demoDeals,
+      demoCommissions,
+      demoDocuments,
+      staticSeedTeamOrDesk
+    ];
+    for (const pool of pools) {
+      for (const seed of pool) {
+        if (!seed || String(seed.id ?? '') !== idStr) continue;
+        if (
+          (seed.name && item.name === seed.name) ||
+          (seed.title && item.title === seed.title) ||
+          (seed.propertyTitle && item.propertyTitle === seed.propertyTitle) ||
+          (seed.dealTitle && item.dealTitle === seed.dealTitle) ||
+          (seed.email && item.email === seed.email)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isPayingClientSession() {
+    if (lockedVerifiedRole && lockedVerifiedRole !== 'SUPER_ADMIN') return true;
+    try {
+      if (state?.user && state.user.role !== 'SUPER_ADMIN') return true;
+    } catch {}
+    return false;
+  }
+
+  function stripSampleDemoDataFromStateAndStorage() {
+    const mapKeys = [
+      { stateKey: 'leads', lsKeys: ['brokerai.leads'] },
+      { stateKey: 'properties', lsKeys: ['brokerai.properties'] },
+      { stateKey: 'documents', lsKeys: ['brokerai.documents'] },
+      { stateKey: 'visits', lsKeys: ['brokerai.visits', 'brokerai.siteVisits'] },
+      { stateKey: 'deals', lsKeys: ['brokerai.deals'] },
+      { stateKey: 'commissions', lsKeys: ['brokerai.commissions'] },
+      { stateKey: 'followUps', lsKeys: ['brokerai.followups', 'brokerai.followUps'] },
+      { stateKey: null, lsKeys: ['brokerai.branchDesks'] },
+      { stateKey: null, lsKeys: ['brokerai.teamRoster'] }
+    ];
+    mapKeys.forEach(({ stateKey, lsKeys }) => {
+      if (stateKey && Array.isArray(state?.[stateKey])) {
+        state[stateKey] = state[stateKey].filter(x => !isSampleDemoRecord(x));
+      }
+      lsKeys.forEach(k => {
+        try {
+          const raw = localStorage.getItem(k);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              localStorage.setItem(k, JSON.stringify(parsed.filter(x => !isSampleDemoRecord(x))));
+            }
+          }
+        } catch {}
+      });
+    });
+  }
+
   function getStoredCollection(keys, demoFallback) {
+    const cleanMode = (() => {
+      try { return localStorage.getItem('brokerai.cleanStart') === 'true'; } catch { return false; }
+    })();
+    const clientOnly = isPayingClientSession();
     try {
       const keyList = Array.isArray(keys) ? keys : [keys];
       for (const k of keyList) {
         const saved = localStorage.getItem(k);
         if (saved !== null) {
           const p = JSON.parse(saved);
-          if (Array.isArray(p)) return p;
+          if (Array.isArray(p)) {
+            return (cleanMode || clientOnly) ? p.filter(x => !isSampleDemoRecord(x)) : p;
+          }
         }
       }
     } catch {}
-    try {
-      if (localStorage.getItem('brokerai.cleanStart') === 'true') return [];
-    } catch {}
-    // Paying partner accounts (non-SUPER_ADMIN) must never see demo/dummy fallback rows
-    if (lockedVerifiedRole && lockedVerifiedRole !== 'SUPER_ADMIN') return [];
-    try {
-      if (state?.token && state?.user?.role !== 'SUPER_ADMIN') return [];
-    } catch {}
+    if (cleanMode || clientOnly) return [];
     return Array.isArray(demoFallback) ? JSON.parse(JSON.stringify(demoFallback)) : [];
   }
 
@@ -1029,6 +2169,24 @@ const demoDocuments = [
     const d = new Date(dateStr);
     return isNaN(d.getTime()) ? dateStr : d.toLocaleString('en-IN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   };
+  const formatDate = dateStr => {
+    if (!dateStr) return '—';
+    const s = String(dateStr).trim();
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T00:00:00`) : new Date(s);
+    return isNaN(d.getTime()) ? s : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  const toLocalDateInputValue = (dateInput = new Date()) => {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  };
+  const toLocalDateTimeInputValue = (dateInput = new Date()) => {
+    const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+    if (isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${toLocalDateInputValue(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
 
   const formatPrice = (price, listingType) => {
     if (!price) return '—';
@@ -1096,14 +2254,16 @@ const demoDocuments = [
   
   function clearAuthSessionStorage() {
     try {
-      localStorage.removeItem('brokerai.token');
-      localStorage.removeItem('brokerai.refreshToken');
-      localStorage.removeItem('brokerai.user');
-      localStorage.removeItem('brokerai.demo');
-      localStorage.removeItem('brokerai.owner_auth');
-      localStorage.removeItem('brokerai.activeLicense');
-      localStorage.removeItem('brokerai.boundDevices');
+      [
+        'brokerai.token', 'brokerai.refreshToken', 'brokerai.user', 'brokerai.demo',
+        'brokerai.owner_auth', 'brokerai.activeLicense', 'brokerai.boundDevices',
+        'brokerai.lastAccountEmail', 'brokerai.cleanStart', 'brokerai.sampleDismissed',
+        'brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
+        'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
+        'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'
+      ].forEach(k => localStorage.removeItem(k));
     } catch {}
+    if (typeof clearE2EERuntime === 'function') clearE2EERuntime();
   }
 
   function isJwtExpired(token) {
@@ -1350,7 +2510,7 @@ const demoDocuments = [
               <div style="display:flex;align-items:center;gap:8px;"><span style="color:#2563eb;font-weight:800;">✓</span> 💰 Commission Splits & Milestone Tracking</div>
               <div style="display:flex;align-items:center;gap:8px;"><span style="color:#2563eb;font-weight:800;">✓</span> 🏆 Closer Performance Analytics & Leaderboard</div>
               <div style="display:flex;align-items:center;gap:8px;"><span style="color:#2563eb;font-weight:800;">✓</span> Magic WhatsApp Raw Chat & Broadcast AI Parser</div>
-              <div style="display:flex;align-items:center;gap:8px;"><span style="color:#2563eb;font-weight:800;">✓</span> UNLIMITED Listings & Leads (3 Closer Seats)</div>
+              <div style="display:flex;align-items:center;gap:8px;"><span style="color:#2563eb;font-weight:800;">✓</span> UNLIMITED Listings & Leads (2 Closer Seats)</div>
             `}
           </div>
         </div>
@@ -1488,6 +2648,8 @@ const demoDocuments = [
         ['visits', 'visits', 'Site Visits'],
         ['follow-ups', 'followups', 'Follow-ups'],
         ['documents', 'documents', 'Legal Vault & Receipts'],
+        ['team', 'team', 'Team & Roles (2 Seats)'],
+        ['commissions', 'commissions', 'Commissions'],
         ['reports', 'reports', 'Reports & Analytics'],
         ['pricing', 'pricing', '💎 Upgrade to Agency (₹3,000)'],
         ['settings', 'settings', 'Settings']
@@ -1554,7 +2716,7 @@ const demoDocuments = [
       <div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:16px;padding:14px 18px;margin-bottom:20px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
         <div>
           <div style="font-size:11px;color:#94a3b8;text-transform:uppercase;font-weight:700;">Active Simulation Plan</div>
-          <div style="font-size:15px;font-weight:800;color:#10b981;margin-top:2px;">${currentCap.badge} (${currentCap.priceFormatted})</div>
+          <div style="font-size:15px;font-weight:800;color:#10b981;margin-top:2px;">${currentCap.badge} (₹${Number(currentCap.priceMonthly || 0).toLocaleString('en-IN')}/mo)</div>
         </div>
         <button id="tour-open-plan-simulator" class="button" style="background:#3b82f6;color:#ffffff;border:none;font-size:12px;padding:6px 14px;border-radius:8px;font-weight:700;">💎 Change Package Tier</button>
       </div>
@@ -1646,8 +2808,8 @@ const demoDocuments = [
 
     modal.querySelector('#tour-act-wa-pitch').onclick = () => {
       close();
-      const prop = (state.properties && state.properties.length ? state.properties : demoProperties)[0];
-      const lead = (state.leads && state.leads.length ? state.leads : demoLeads)[0];
+      const prop = ((state.properties && state.properties.length) ? state.properties : getStoredProperties())[0];
+      const lead = ((state.leads && state.leads.length) ? state.leads : getStoredLeads())[0];
       whatsAppDispatcherModal(prop, lead);
     };
 
@@ -1952,8 +3114,8 @@ const demoDocuments = [
       if (act === 'rent-agreement') rentalAgreementModal();
       else if (act === 'token-receipt') tokenReceiptModal();
       else if (act === 'wa-dispatcher') {
-        const prop = (state.properties || demoProperties)[0];
-        const lead = (state.leads || demoLeads)[0];
+        const prop = ((state.properties && state.properties.length) ? state.properties : getStoredProperties())[0];
+        const lead = ((state.leads && state.leads.length) ? state.leads : getStoredLeads())[0];
         whatsAppDispatcherModal(prop, lead);
       }
       else if (act === 'cost-calc') costSheetModal();
@@ -2068,16 +3230,19 @@ const demoDocuments = [
     installBtns.forEach(b => b.style.display = 'inline-flex');
   });
 
-  function installPwaModal() {
+  async function installPwaModal() {
     if (deferredPrompt) {
-      deferredPrompt.prompt();
-      deferredPrompt.userChoice.then((choiceResult) => {
-        if (choiceResult.outcome === 'accepted') {
+      try {
+        await deferredPrompt.prompt();
+        const choiceResult = await deferredPrompt.userChoice;
+        if (choiceResult?.outcome === 'accepted') {
           showToast('🎉 BrokerAI App installed on your device!', 'success');
         }
         deferredPrompt = null;
-      });
-      return;
+        return;
+      } catch {
+        // Fallback to manual instructions modal when not triggered directly by browser install prompt gesture
+      }
     }
 
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop').forEach(b => b.remove());
@@ -2188,6 +3353,21 @@ const demoDocuments = [
     return note || '';
   };
 
+  function privacyInventorySourceBadge(prop) {
+    const srcType = prop?.sourceType || 'UNKNOWN';
+    if (state.clientMode) {
+      return '<span class="badge cold" style="font-size:10px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;">✓ Verified Agency Listing</span>';
+    }
+    if (srcType === 'DIRECT_OWNER') {
+      return '<span class="badge" style="font-size:10px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-weight:750;">🏠 Direct Owner</span>';
+    }
+    if (srcType === 'CO_BROKER') {
+      const bName = prop?.sourceBrokerName ? ` · ${esc(prop.sourceBrokerName)}` : '';
+      return `<span class="badge" style="font-size:10px;background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:750;">🤝 Co-Broker / CP${bName}</span>`;
+    }
+    return '<span class="badge" style="font-size:10px;background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;font-weight:700;">❓ Unverified Source</span>';
+  }
+
 
 
   const primaryNavItems = [
@@ -2229,6 +3409,7 @@ const demoDocuments = [
     const formattedDate = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
     return `${state.clientMode ? `<div class="client-mode-banner"><div style="display:flex;align-items:center;gap:8px;"><span>🛡️</span><strong>Client Presentation Mode Active:</strong> Owner contacts, lockbox PINs, and brokerage margins are masked for live client viewing.</div><button id="exit-client-banner-btn">✕ Exit Client Mode (Show Private Info)</button></div>` : ''}
+    ${state.e2eeLocked ? `<div style="background:#fffbeb;border-bottom:1.5px solid #f59e0b;color:#78350f;padding:10px 20px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;"><div><strong>🔐 End-to-End Encrypted Workspace Locked:</strong> Your leads, properties &amp; deals are safely encrypted with AES-256-GCM. Enter your Workspace Passphrase to unlock &amp; decrypt.</div><button type="button" class="button primary" id="e2ee-banner-unlock-btn" style="background:#d97706;border-color:#d97706;padding:6px 14px;font-size:12px;font-weight:800;">🔓 Unlock Workspace</button></div>` : ''}
     <div class="shell">
       <main class="main">
         <!-- TOPBAR -->
@@ -2270,6 +3451,16 @@ const demoDocuments = [
 
           <!-- TOP ACTIONS -->
           <div class="top-actions">
+            ${isE2EEEnabled() ? `
+              <button class="topbar-action-pill" id="topbar-e2ee-pill" title="${state.e2eeLocked ? 'Click to unlock encrypted workspace' : 'Zero-Knowledge AES-256-GCM Encryption Active'}" style="background:${state.e2eeLocked ? '#fffbeb' : '#ecfdf5'};color:${state.e2eeLocked ? '#b45309' : '#047857'};border:1px solid ${state.e2eeLocked ? '#fde68a' : '#a7f3d0'};font-weight:750;">
+                ${state.e2eeLocked ? '🔐 Unlock E2EE' : '🛡️ E2EE Active'}
+              </button>
+            ` : ''}
+            ${isProCloserUser() ? `
+              <button class="topbar-action-pill" id="topbar-pro-sync-pill" title="Click to sync Pro workspace with Supabase Cloud" style="background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;font-weight:750;">
+                ${state.proSync?.status === 'OFFLINE' || getProSyncQueue().length ? `☁️ Offline (${getProSyncQueue().length} queued)` : state.proSync?.status === 'SYNCING' ? '☁️ Syncing...' : state.proSync?.status === 'ERROR' ? '☁️ Sync Retry' : '☁️ Cloud Synced'}
+              </button>
+            ` : ''}
             ${cap.magicWhatsAppParser ? `
               <button class="topbar-action-pill emerald" id="topbar-magic-parser-btn" title="Paste raw broker WhatsApp message">
                 ${svgIcon('whatsapp', 14)} <span>Paste WhatsApp</span>
@@ -2370,7 +3561,7 @@ const demoDocuments = [
 
   function privateComingSoonView() {
     return `
-      <div class="private-gate-container" style="min-height:100vh;min-height:100dvh;background:#060911;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,sans-serif;display:flex;flex-direction:column;justify-content:space-between;padding:24px 16px;box-sizing:border-box;position:relative;overflow-x:hidden;-webkit-text-size-adjust:100%;">
+      <div class="private-gate-container" style="min-height:100vh;min-height:100dvh;background:#060911;color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','Segoe UI',Roboto,sans-serif;display:flex;flex-direction:column;justify-content:space-between;padding:24px 16px;box-sizing:border-box;position:relative;overflow-x:clip;-webkit-text-size-adjust:100%;">
         
         <!-- GLOW ACCENT BACKGROUND -->
         <div style="position:absolute;top:-100px;left:50%;transform:translateX(-50%);width:min(600px, 100vw);height:300px;background:radial-gradient(circle, rgba(16,185,129,0.15) 0%, rgba(37,99,235,0.08) 50%, transparent 75%);pointer-events:none;"></div>
@@ -2893,7 +4084,7 @@ const demoDocuments = [
 
                 <div class="home-hero-media">
                   <div class="home-hero-photo-wrap">
-                    <img class="home-hero-photo" src="assets/thane-residences.jpg" alt="Residential towers and podium garden in Thane, Maharashtra" />
+                    <img class="home-hero-photo" src="assets/thane-residences.jpg" alt="Residential towers and podium garden in Thane, Maharashtra" width="960" height="536" fetchpriority="high" decoding="async" />
                     <div class="home-hero-photo-overlay">
                       <div class="home-hero-photo-card">
                         <div class="home-hero-photo-row">
@@ -3505,13 +4696,100 @@ const demoDocuments = [
   const pageHeader = (title, subtitle, action = '') => `<div class="page-head"><div><h1 class="page-title">${title}</h1><p class="subtle">${subtitle}</p></div>${action}</div>`;
 
   // --- OVERHAULED SITE VISITS MODULE ---
+  function computeCpTaggingExpiryDate(taggingDateStr, validityDays = 60) {
+    if (!taggingDateStr) return '';
+    const parts = String(taggingDateStr).trim().split('-').map(Number);
+    let base;
+    if (parts.length === 3 && parts.every(n => Number.isFinite(n))) {
+      base = new Date(parts[0], parts[1] - 1, parts[2]);
+    } else {
+      base = new Date(taggingDateStr);
+    }
+    if (isNaN(base.getTime())) return '';
+    base.setDate(base.getDate() + (Number(validityDays) || 60));
+    return toLocalDateInputValue(base);
+  }
+  window.computeCpTaggingExpiryDate = computeCpTaggingExpiryDate;
+
+  function getCpTaggingStatus(visit, referenceDate = new Date()) {
+    const expiryStr = visit?.cpExpiryDate || computeCpTaggingExpiryDate(visit?.cpTaggingDate, visit?.cpValidityDays || 60);
+    if (!expiryStr) {
+      return { status: 'ACTIVE', daysRemaining: null, expiryDate: '', label: 'Active' };
+    }
+    const [ey, em, ed] = String(expiryStr).split('-').map(Number);
+    const exp = new Date(ey, (em || 1) - 1, ed || 1);
+    const ref = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate());
+    const diffDays = Math.round((exp.getTime() - ref.getTime()) / 86400000);
+    if (diffDays < 0) {
+      return {
+        status: 'EXPIRED',
+        daysRemaining: diffDays,
+        expiryDate: expiryStr,
+        label: `Expired (${Math.abs(diffDays)}d ago)`
+      };
+    }
+    if (diffDays <= 7) {
+      return {
+        status: 'EXPIRING_SOON',
+        daysRemaining: diffDays,
+        expiryDate: expiryStr,
+        label: diffDays === 0 ? 'Expiring Today' : `Expiring Soon (${diffDays}d left)`
+      };
+    }
+    return {
+      status: 'ACTIVE',
+      daysRemaining: diffDays,
+      expiryDate: expiryStr,
+      label: `Active (${diffDays}d left)`
+    };
+  }
+  window.getCpTaggingStatus = getCpTaggingStatus;
+
   async function siteVisitsView() {
     let list = (state.visits && Array.isArray(state.visits) && state.visits.length) ? state.visits : getStoredVisits();
     state.visits = list;
+    const isPro = isProCloserUser();
+    const visitTypeFilter = state.proVisitTypeFilter || 'ALL';
+    const visitCpStatusFilter = state.proCpStatusFilter || 'ALL';
+    const cpVisitsAll = isPro ? list.filter(v => v?.visitMode === 'BUILDER_CP') : [];
+    const cpExpiringSoonList = isPro ? cpVisitsAll.filter(v => getCpTaggingStatus(v).status === 'EXPIRING_SOON') : [];
+    const filteredList = isPro ? list.filter(v => {
+      if (visitTypeFilter === 'STANDARD' && v?.visitMode === 'BUILDER_CP') return false;
+      if (visitTypeFilter === 'BUILDER_CP' && v?.visitMode !== 'BUILDER_CP') return false;
+      if (visitCpStatusFilter !== 'ALL') {
+        if (v?.visitMode !== 'BUILDER_CP') return false;
+        if (getCpTaggingStatus(v).status !== visitCpStatusFilter) return false;
+      }
+      return true;
+    }) : list;
 
     const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-    const curDate = new Date();
-    const curMonth = monthNames[curDate.getMonth()] + ' ' + curDate.getFullYear();
+    const today = new Date();
+    if (typeof state.calYear !== 'number') state.calYear = today.getFullYear();
+    if (typeof state.calMonth !== 'number') state.calMonth = today.getMonth();
+    const viewYear = state.calYear;
+    const viewMonth = state.calMonth;
+    const curMonthLabel = monthNames[viewMonth] + ' ' + viewYear;
+
+    const firstWeekday = new Date(viewYear, viewMonth, 1).getDay();
+    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const daysInPrevMonth = new Date(viewYear, viewMonth, 0).getDate();
+    const totalCells = (firstWeekday + daysInMonth > 35) ? 42 : 35;
+
+    const visitsByDay = {};
+    list.forEach(v => {
+      if (!v?.scheduledAt) return;
+      const vd = new Date(v.scheduledAt);
+      if (!isNaN(vd.getTime()) && vd.getFullYear() === viewYear && vd.getMonth() === viewMonth) {
+        const dKey = vd.getDate();
+        if (!visitsByDay[dKey]) visitsByDay[dKey] = [];
+        visitsByDay[dKey].push(v);
+      }
+    });
+
+    const showAllShowings = Boolean(state.showAllVisits);
+    const activeDisplaySource = isPro ? filteredList : list;
+    const displayedShowings = showAllShowings ? activeDisplaySource : activeDisplaySource.slice(0, 4);
 
     app.innerHTML = layout(`
       <!-- HEADER -->
@@ -3528,12 +4806,12 @@ const demoDocuments = [
       <!-- CALENDAR MONTH NAVIGATION -->
       <div class="apple-cal-header">
         <div style="display:flex;align-items:center;gap:12px;">
-          <h2 class="apple-cal-month" style="margin:0;">${curMonth}</h2>
-          <button class="button secondary" style="font-size:12px;padding:4px 10px;" id="cal-today-btn">Today</button>
+          <h2 class="apple-cal-month" style="margin:0;">${curMonthLabel}</h2>
+          <button type="button" class="button secondary" style="font-size:12px;padding:4px 10px;" id="cal-today-btn">Today</button>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="button secondary" style="font-size:13px;padding:5px 12px;">‹</button>
-          <button class="button secondary" style="font-size:13px;padding:5px 12px;">›</button>
+          <button type="button" class="button secondary" id="cal-prev-month-btn" title="Previous Month" style="font-size:13px;padding:5px 12px;">‹</button>
+          <button type="button" class="button secondary" id="cal-next-month-btn" title="Next Month" style="font-size:13px;padding:5px 12px;">›</button>
         </div>
       </div>
 
@@ -3547,58 +4825,132 @@ const demoDocuments = [
         <div class="apple-cal-dayhead">FRI</div>
         <div class="apple-cal-dayhead">SAT</div>
 
-        ${Array.from({ length: 35 }, (_, i) => {
-          const dayNum = i - 2;
-          const isCurrentMonth = dayNum >= 1 && dayNum <= 31;
-          const isToday = dayNum === curDate.getDate();
+        ${Array.from({ length: totalCells }, (_, i) => {
+          const dayNum = i - firstWeekday + 1;
+          const isCurrentMonth = dayNum >= 1 && dayNum <= daysInMonth;
+          const isToday = isCurrentMonth && viewYear === today.getFullYear() && viewMonth === today.getMonth() && dayNum === today.getDate();
 
           let eventsHtml = '';
-          if (dayNum === 23 || (isToday && isCurrentMonth)) {
-            eventsHtml = `
-              <div class="cal-event-pill" title="Site Visit at 10:30 AM" onclick="siteVisitDrawer(101, 201)">10:30 AM · Rohit / Oberoi</div>
-              <div class="cal-event-pill" style="background:#f3e8ff;color:#7e22ce;border-color:#e9d5ff;" title="Site Visit at 3:00 PM" onclick="siteVisitDrawer(102, 202)">3:00 PM · Priya / 3BHK</div>
-            `;
-          } else if (dayNum === 15) {
-            eventsHtml = `<div class="cal-event-pill" onclick="siteVisitDrawer(103, 203)">4:00 PM · Amit / Lodha</div>`;
-          } else if (dayNum === 28) {
-            eventsHtml = `<div class="cal-event-pill" onclick="siteVisitDrawer(104, 204)">11:30 AM · Sneha / Villa</div>`;
+          if (isCurrentMonth && visitsByDay[dayNum]) {
+            eventsHtml = visitsByDay[dayNum].slice(0, 3).map(v => {
+              const vd = new Date(v.scheduledAt);
+              const timeStr = isNaN(vd.getTime()) ? '' : vd.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+              const shortLabel = `${timeStr ? timeStr + ' · ' : ''}${esc((v.leadName || 'Client').split(' ')[0])} / ${esc((v.propertyTitle || 'Site').slice(0, 14))}`;
+              return `<div class="cal-event-pill" title="${esc(v.leadName || 'Client')} · ${esc(v.propertyTitle || '')}" data-cal-visit-lead="${v.leadId || ''}" data-cal-visit-prop="${v.propertyId || ''}">${shortLabel}</div>`;
+            }).join('');
           }
 
+          const displayNum = isCurrentMonth ? dayNum : (dayNum <= 0 ? daysInPrevMonth + dayNum : dayNum - daysInMonth);
           return `
             <div class="apple-cal-cell ${isToday ? 'today' : ''}" style="${isCurrentMonth ? '' : 'background:#fafbfc;color:#cbd5e1;'}">
-              <div class="cal-date-num">${isCurrentMonth ? dayNum : (dayNum <= 0 ? 30 + dayNum : dayNum - 31)}</div>
+              <div class="cal-date-num">${displayNum}</div>
               ${eventsHtml}
             </div>
           `;
         }).join('')}
       </div>
 
+      ${isPro ? `
+        ${cpExpiringSoonList.length ? `
+          <div class="notice" style="background:#fffbeb;border:1.5px solid #f59e0b;color:#92400e;margin-bottom:14px;">
+            ⏰ <strong>CP Tagging Expiry Reminder:</strong> ${cpExpiringSoonList.length} Builder Channel Partner tagging(s) expiring within 7 days (${cpExpiringSoonList.map(x => esc(x.projectName || x.builderName || 'Project')).join(', ')}). Re-tag client or close booking before lock expires.
+          </div>
+        ` : ''}
+        <div class="apple-filter-bar" style="margin-bottom:14px;">
+          <div class="apple-tabs" id="pro-visit-mode-tabs">
+            <button class="apple-tab-btn ${visitTypeFilter === 'ALL' ? 'active' : ''}" data-visit-filter="ALL">All Visits (${list.length})</button>
+            <button class="apple-tab-btn ${visitTypeFilter === 'STANDARD' ? 'active' : ''}" data-visit-filter="STANDARD">Standard Site Visits (${list.length - cpVisitsAll.length})</button>
+            <button class="apple-tab-btn ${visitTypeFilter === 'BUILDER_CP' ? 'active' : ''}" data-visit-filter="BUILDER_CP">🏗️ Builder CP Visits (${cpVisitsAll.length})</button>
+          </div>
+          ${cpVisitsAll.length ? `
+            <select class="select" id="pro-cp-status-filter" style="max-width:210px;font-size:12px;">
+              <option value="ALL" ${visitCpStatusFilter === 'ALL' ? 'selected' : ''}>CP Status: All</option>
+              <option value="ACTIVE" ${visitCpStatusFilter === 'ACTIVE' ? 'selected' : ''}>Active CP Tagging</option>
+              <option value="EXPIRING_SOON" ${visitCpStatusFilter === 'EXPIRING_SOON' ? 'selected' : ''}>Expiring Soon (≤7d)</option>
+              <option value="EXPIRED" ${visitCpStatusFilter === 'EXPIRED' ? 'selected' : ''}>Expired CP Tagging</option>
+            </select>
+          ` : ''}
+        </div>
+      ` : ''}
+
       <!-- TODAY'S SCHEDULE HIGHLIGHT -->
-      <div class="apple-card">
+      <div class="apple-card" id="visit-showings-list">
         <div class="apple-card-head">
-          <h2 class="apple-card-title">Today's Showing Schedule</h2>
-          <button class="apple-card-link" id="view-all-showings-btn">View All Showings (${((state.visits && state.visits.length) ? state.visits : getStoredVisits()).length}) →</button>
+          <h2 class="apple-card-title">${showAllShowings ? 'All Scheduled Showings' : "Upcoming Showings Schedule"}</h2>
+          <button type="button" class="apple-card-link" id="view-all-showings-btn">${showAllShowings ? 'Show Top 4 ↑' : `View All Showings (${activeDisplaySource.length}) →`}</button>
         </div>
         <div class="deal-opp-list">
-          ${((state.visits && state.visits.length) ? state.visits : getStoredVisits()).slice(0, 4).map(v => `
+          ${displayedShowings.length ? displayedShowings.map(v => {
+            const isCp = isPro && v?.visitMode === 'BUILDER_CP';
+            const cpMeta = isCp ? getCpTaggingStatus(v) : null;
+            const cpColor = cpMeta?.status === 'EXPIRED' ? '#b91c1c' : (cpMeta?.status === 'EXPIRING_SOON' ? '#b45309' : '#047857');
+            const cpBg = cpMeta?.status === 'EXPIRED' ? '#fef2f2' : (cpMeta?.status === 'EXPIRING_SOON' ? '#fffbeb' : '#ecfdf5');
+            return `
             <div class="deal-opp-item">
               <div class="deal-opp-left">
-                <div class="deal-opp-avatar" style="background:#eff6ff;color:#2563eb;">◷</div>
+                <div class="deal-opp-avatar" style="background:${isCp ? '#fef3c7' : '#eff6ff'};color:${isCp ? '#b45309' : '#2563eb'};">${isCp ? '🏗️' : '◷'}</div>
                 <div class="deal-opp-info">
-                  <div class="deal-opp-name">${formatDateTime(v.scheduledAt)} · ${esc(v.leadName || 'Client')} (${esc(v.propertyTitle || 'Property')})</div>
-                  <div class="deal-opp-prop">${esc(v.notes || 'Key with society security guard / main gate pass')}</div>
+                  <div class="deal-opp-name">
+                    ${isCp
+                      ? `${esc(v.builderName || 'Builder')} · ${esc(v.projectName || 'Project')} (${esc(v.leadName || 'Client')})`
+                      : `${formatDateTime(v.scheduledAt)} · ${esc(v.leadName || 'Client')} (${esc(v.propertyTitle || 'Property')})`}
+                    ${cpMeta ? `<span class="badge" style="margin-left:6px;background:${cpBg};color:${cpColor};font-size:10.5px;font-weight:800;">● ${esc(cpMeta.label)}</span>` : ''}
+                  </div>
+                  <div class="deal-opp-prop">
+                    ${isCp
+                      ? `SM: ${esc(v.salesManagerName || '—')} (${esc(v.salesManagerContact || '—')}) · Tagged: ${esc(formatDate(v.cpTaggingDate))} (${v.cpValidityDays || 60}d) · Expiry: ${esc(formatDate(cpMeta.expiryDate))} · Expected Brok: ${v.expectedBrokeragePct ?? 2}%`
+                      : esc(v.notes || 'Key with society security guard / main gate pass')}
+                  </div>
                 </div>
               </div>
               <div class="deal-opp-right">
-                <button class="btn-apple-call" onclick="window.open('https://maps.google.com/?q=' + encodeURIComponent('${esc(v.propertyTitle || '')} ${esc(v.propertyLocation || 'Thane')}'), '_blank')" title="Driving Route">📍 Maps Route</button>
+                ${isPro ? `<button class="btn-apple-call" data-edit-visit-id="${v.id}" title="Edit Visit">✏️ Edit</button>` : ''}
+                <button class="btn-apple-call" data-visit-maps-q="${esc((isCp ? (v.projectName + ' ' + v.builderName) : (v.propertyTitle || '')) + ' ' + (v.propertyLocation || 'Thane'))}" title="Driving Route">📍 Maps Route</button>
                 <button class="btn-apple-chat" data-visit-wa-id="${v.id}" title="Confirm Showing">💬 WhatsApp</button>
               </div>
-            </div>
-          `).join('')}
+            </div>`;
+          }).join('') : '<div style="padding:20px;text-align:center;color:#94a3b8;font-size:13px;">No site visits scheduled yet. Click "+ Schedule Visit" to book a showing.</div>'}
         </div>
       </div>
     `);
     bindShell();
+
+    if (document.querySelector('#cal-today-btn')) {
+      document.querySelector('#cal-today-btn').onclick = () => {
+        const nowD = new Date();
+        state.calYear = nowD.getFullYear();
+        state.calMonth = nowD.getMonth();
+        siteVisitsView();
+      };
+    }
+    if (document.querySelector('#cal-prev-month-btn')) {
+      document.querySelector('#cal-prev-month-btn').onclick = () => {
+        if (state.calMonth === 0) { state.calMonth = 11; state.calYear--; }
+        else state.calMonth--;
+        siteVisitsView();
+      };
+    }
+    if (document.querySelector('#cal-next-month-btn')) {
+      document.querySelector('#cal-next-month-btn').onclick = () => {
+        if (state.calMonth === 11) { state.calMonth = 0; state.calYear++; }
+        else state.calMonth++;
+        siteVisitsView();
+      };
+    }
+    if (document.querySelector('#view-all-showings-btn')) {
+      document.querySelector('#view-all-showings-btn').onclick = () => {
+        state.showAllVisits = !state.showAllVisits;
+        siteVisitsView();
+      };
+    }
+
+    document.querySelectorAll('[data-cal-visit-lead]').forEach(pill => {
+      pill.onclick = () => siteVisitDrawer(pill.dataset.calVisitLead || null, pill.dataset.calVisitProp || null);
+    });
+
+    document.querySelectorAll('[data-visit-maps-q]').forEach(btn => {
+      btn.onclick = () => window.open('https://maps.google.com/?q=' + encodeURIComponent(btn.dataset.visitMapsQ || 'Thane'), '_blank');
+    });
 
     document.querySelectorAll('[data-visit-wa-id]').forEach(btn => {
       btn.onclick = () => {
@@ -3609,6 +4961,28 @@ const demoDocuments = [
     });
 
     if (document.querySelector('#new-visit')) document.querySelector('#new-visit').onclick = () => siteVisitDrawer();
+
+    if (isPro) {
+      document.querySelectorAll('#pro-visit-mode-tabs [data-visit-filter]').forEach(btn => {
+        btn.onclick = () => {
+          state.proVisitTypeFilter = btn.dataset.visitFilter;
+          siteVisitsView();
+        };
+      });
+      const cpStatusSelect = document.querySelector('#pro-cp-status-filter');
+      if (cpStatusSelect) {
+        cpStatusSelect.onchange = () => {
+          state.proCpStatusFilter = cpStatusSelect.value;
+          siteVisitsView();
+        };
+      }
+      document.querySelectorAll('[data-edit-visit-id]').forEach(btn => {
+        btn.onclick = () => {
+          const visitRec = list.find(x => String(x.id) === String(btn.dataset.editVisitId));
+          if (visitRec) siteVisitDrawer(visitRec.leadId || null, visitRec.propertyId || null, visitRec);
+        };
+      });
+    }
   }
 
   function copyVisitWhatsAppShare(v) {
@@ -3663,10 +5037,18 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     }
   }
 
-  async function siteVisitDrawer(defaultLeadId = null, defaultPropertyId = null) {
+  async function siteVisitDrawer(defaultLeadId = null, defaultPropertyId = null, existingVisit = null) {
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
     const leads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const properties = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
+    const isPro = isProCloserUser();
+    const visitObj = (existingVisit && typeof existingVisit === 'object') ? existingVisit : null;
+    const initialMode = (isPro && visitObj?.visitMode === 'BUILDER_CP') ? 'BUILDER_CP' : 'STANDARD';
+    const effLeadId = visitObj?.leadId ?? defaultLeadId;
+    const effPropId = visitObj?.propertyId ?? defaultPropertyId;
+    const defaultTagDate = visitObj?.cpTaggingDate || toLocalDateInputValue();
+    const defaultValidity = Number(visitObj?.cpValidityDays || 60);
+    const defaultExpiry = visitObj?.cpExpiryDate || computeCpTaggingExpiryDate(defaultTagDate, defaultValidity);
 
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
@@ -3675,8 +5057,8 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     drawer.innerHTML = `
       <div class="drawer-head">
         <div>
-          <h2 class="panel-title">Schedule Site Visit</h2>
-          <div class="subtle">Coordinate a property showing or facility inspection.</div>
+          <h2 class="panel-title">${visitObj ? 'Edit Site Visit' : 'Schedule Site Visit'}</h2>
+          <div class="subtle">${isPro ? 'Coordinate a Standard showing or Builder Channel Partner (CP) tagging visit.' : 'Coordinate a property showing or facility inspection.'}</div>
         </div>
         <button class="close">×</button>
       </div>
@@ -3685,74 +5067,148 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         <div class="form-section">
           <h3>Visit Details</h3>
           <div class="form-grid">
+            ${isPro ? `
+              <div class="field full">
+                <label>Visit Mode (Pro Closer)</label>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px;">
+                  <button type="button" class="button ${initialMode === 'STANDARD' ? 'primary' : 'secondary'}" id="visit-mode-standard-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
+                    🏡 Standard Site Visit
+                  </button>
+                  <button type="button" class="button ${initialMode === 'BUILDER_CP' ? 'primary' : 'secondary'}" id="visit-mode-cp-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
+                    🏗️ Builder CP Visit
+                  </button>
+                </div>
+                <input type="hidden" name="visitMode" id="visit-mode-input" value="${initialMode}" />
+              </div>
+            ` : ''}
+
             <div class="field full">
               <label>Buyer / Client Lead</label>
               <select class="select" name="leadId" required>
                 <option value="">Select client lead</option>
-                ${leads.map(l => `<option value="${l.id}" ${(defaultLeadId && String(defaultLeadId) === String(l.id)) ? 'selected' : ''}>${esc(l.name)} (${esc(l.phone)})</option>`).join('')}
-              </select>
-            </div>
-            <div class="field full">
-              <label>Property Listing</label>
-              <select class="select" id="visit-prop-select" name="propertyId" required>
-                <option value="">Select property listing</option>
-                ${properties.map(p => `<option value="${p.id}" data-category="${p.category || (p.propertyType === 'COMMERCIAL' ? 'COMMERCIAL' : 'RESIDENTIAL')}" ${(defaultPropertyId && String(defaultPropertyId) === String(p.id)) ? 'selected' : ''}>${esc(p.title)} · ${esc(p.location)} (${formatPrice(p.price, p.listingType)})</option>`).join('')}
+                ${leads.map(l => `<option value="${l.id}" ${(effLeadId && String(effLeadId) === String(l.id)) ? 'selected' : ''}>${esc(l.name)} (${esc(l.phone)})</option>`).join('')}
               </select>
             </div>
 
-            <!-- SHOWING CATEGORY TOGGLE -->
-            <div class="field full">
+            <div class="field full" id="visit-standard-prop-wrap" style="display:${initialMode === 'BUILDER_CP' ? 'none' : 'block'};">
+              <label>Property Listing</label>
+              <select class="select" id="visit-prop-select" name="propertyId" ${initialMode === 'BUILDER_CP' ? '' : 'required'}>
+                <option value="">Select property listing</option>
+                ${properties.map(p => `<option value="${p.id}" data-category="${p.category || (p.propertyType === 'COMMERCIAL' ? 'COMMERCIAL' : 'RESIDENTIAL')}" ${(effPropId && String(effPropId) === String(p.id)) ? 'selected' : ''}>${esc(p.title)} · ${esc(p.location)} (${formatPrice(p.price, p.listingType)})</option>`).join('')}
+              </select>
+            </div>
+
+            <!-- SHOWING CATEGORY TOGGLE (Standard Visit) -->
+            <div class="field full" id="visit-standard-cat-wrap" style="display:${initialMode === 'BUILDER_CP' ? 'none' : 'block'};">
               <label>Showing Category</label>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px;">
-                <button type="button" class="button primary" id="visit-cat-resi-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
+                <button type="button" class="button ${visitObj?.propertyCategory !== 'COMMERCIAL' ? 'primary' : 'secondary'}" id="visit-cat-resi-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
                   🏡 Residential Walkthrough
                 </button>
-                <button type="button" class="button secondary" id="visit-cat-comm-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
+                <button type="button" class="button ${visitObj?.propertyCategory === 'COMMERCIAL' ? 'primary' : 'secondary'}" id="visit-cat-comm-btn" style="padding:9px;font-size:13px;font-weight:750;border-radius:10px;">
                   🏢 Commercial Inspection
                 </button>
               </div>
-              <input type="hidden" name="propertyCategory" id="visit-prop-category" value="RESIDENTIAL" />
+              <input type="hidden" name="propertyCategory" id="visit-prop-category" value="${visitObj?.propertyCategory || 'RESIDENTIAL'}" />
             </div>
 
             <!-- RESIDENTIAL FOCUS POINTS -->
-            <div class="field full" id="visit-resi-focus-wrap">
+            <div class="field full" id="visit-resi-focus-wrap" style="display:${(initialMode === 'BUILDER_CP' || visitObj?.propertyCategory === 'COMMERCIAL') ? 'none' : 'block'};">
               <label>Residential Focus Highlights</label>
-              <input class="input" name="resiFocus" id="visit-resi-focus" placeholder="e.g. Natural light, balcony view, master bedroom dimensions, clubhouse access" value="Natural light, balcony view, parking slot allocation" />
+              <input class="input" name="resiFocus" id="visit-resi-focus" placeholder="e.g. Natural light, balcony view, master bedroom dimensions, clubhouse access" value="${esc(visitObj?.showingFocus || 'Natural light, balcony view, parking slot allocation')}" />
             </div>
 
             <!-- COMMERCIAL FOCUS POINTS -->
-            <div class="field full" id="visit-comm-focus-wrap" style="display:none;">
+            <div class="field full" id="visit-comm-focus-wrap" style="display:${(initialMode !== 'BUILDER_CP' && visitObj?.propertyCategory === 'COMMERCIAL') ? 'block' : 'none'};">
               <label>Commercial Inspection Focus</label>
-              <input class="input" name="commFocus" id="visit-comm-focus" placeholder="e.g. Floor plate layout, power load & DG backup, freight lift, front road signage" value="Floor plate layout, power load & DG backup, parking bays" />
+              <input class="input" name="commFocus" id="visit-comm-focus" placeholder="e.g. Floor plate layout, power load & DG backup, freight lift, front road signage" value="${esc(visitObj?.showingFocus || 'Floor plate layout, power load & DG backup, parking bays')}" />
             </div>
+
+            ${isPro ? `
+              <!-- BUILDER CP VISIT TRACKING FIELDS (PRO ONLY) -->
+              <div class="field full" id="visit-cp-fields-wrap" style="display:${initialMode === 'BUILDER_CP' ? 'grid' : 'none'};grid-template-columns:1fr 1fr;gap:10px;background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:12px;">
+                <div style="grid-column:1 / -1;font-size:12px;font-weight:800;color:#92400e;">🏗️ Builder Channel Partner (CP) Tagging Details</div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Builder Name *</label>
+                  <input class="input" id="visit-cp-builder" name="builderName" placeholder="e.g. Lodha Group / Raymond Realty" value="${esc(visitObj?.builderName || '')}" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Project Name *</label>
+                  <input class="input" id="visit-cp-project" name="projectName" placeholder="e.g. Lodha Amara" value="${esc(visitObj?.projectName || '')}" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Builder Sales Manager Name</label>
+                  <input class="input" name="salesManagerName" placeholder="e.g. Rohit Deshmukh" value="${esc(visitObj?.salesManagerName || '')}" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Builder Sales Manager Contact</label>
+                  <input class="input" name="salesManagerContact" placeholder="+91 98..." value="${esc(visitObj?.salesManagerContact || '')}" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">CP Tagging Date</label>
+                  <input class="input" id="visit-cp-tag-date" name="cpTaggingDate" type="date" value="${esc(defaultTagDate)}" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">CP Validity (Lock-in)</label>
+                  <select class="select" id="visit-cp-validity" name="cpValidityDays">
+                    <option value="30" ${defaultValidity === 30 ? 'selected' : ''}>30 Days</option>
+                    <option value="60" ${defaultValidity === 60 ? 'selected' : ''}>60 Days</option>
+                    <option value="90" ${defaultValidity === 90 ? 'selected' : ''}>90 Days</option>
+                  </select>
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Auto-Calculated Expiry Date</label>
+                  <input class="input" id="visit-cp-expiry" name="cpExpiryDate" type="date" value="${esc(defaultExpiry)}" readonly style="background:#f8fafc;font-weight:750;" />
+                </div>
+                <div>
+                  <label style="font-size:11.5px;font-weight:700;">Expected Brokerage (%)</label>
+                  <input class="input" name="expectedBrokeragePct" type="number" step="0.1" min="0" max="15" value="${esc(visitObj?.expectedBrokeragePct ?? 2.0)}" />
+                </div>
+                <div style="grid-column:1 / -1;font-size:11.5px;font-weight:750;" id="visit-cp-status-preview">
+                  Status: ${esc(getCpTaggingStatus({ cpTaggingDate: defaultTagDate, cpValidityDays: defaultValidity, cpExpiryDate: defaultExpiry }).label)}
+                </div>
+              </div>
+            ` : ''}
 
             <div class="field">
               <label>Date & Time</label>
-              <input class="input" name="scheduledAt" type="datetime-local" required value="${new Date(Date.now() + 86400000).toISOString().slice(0, 16)}" />
+              <input class="input" name="scheduledAt" type="datetime-local" required value="${visitObj?.scheduledAt ? toLocalDateTimeInputValue(visitObj.scheduledAt) : toLocalDateTimeInputValue(new Date(Date.now() + 86400000))}" />
             </div>
             <div class="field">
               <label>Status</label>
               <select class="select" name="status">
-                <option selected>SCHEDULED</option>
-                <option>CONFIRMED</option>
+                <option value="SCHEDULED" ${(!visitObj?.status || visitObj?.status === 'SCHEDULED') ? 'selected' : ''}>SCHEDULED</option>
+                <option value="CONFIRMED" ${visitObj?.status === 'CONFIRMED' ? 'selected' : ''}>CONFIRMED</option>
+                <option value="COMPLETED" ${visitObj?.status === 'COMPLETED' ? 'selected' : ''}>COMPLETED</option>
               </select>
             </div>
             <div class="field full">
-              <label>Gate Pass / Key Instructions</label>
-              <textarea class="input" name="notes" placeholder="Key with society office, visitor pass registered at main gate…">Key with building security / reception desk. Mention BrokerAI showing.</textarea>
+              <label>${initialMode === 'BUILDER_CP' ? 'CP Tagging Notes & Remarks' : 'Gate Pass / Key Instructions'}</label>
+              <textarea class="input" name="notes" placeholder="Notes, gate pass, builder tagging reference...">${esc(visitObj?.notes || 'Key with building security / reception desk. Mention BrokerAI showing.')}</textarea>
             </div>
           </div>
         </div>
       </form>
       <div class="form-actions">
+        ${(visitObj && isPro) ? `<button type="button" class="button secondary" id="delete-visit-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
         <button class="button secondary" id="cancel-visit">Cancel</button>
-        <button class="button primary" id="save-visit">Schedule visit</button>
+        <button class="button primary" id="save-visit">${visitObj ? 'Update visit' : 'Schedule visit'}</button>
       </div>`;
     document.body.append(backdrop, drawer);
     const close = () => { backdrop.remove(); drawer.remove(); };
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-visit')) drawer.querySelector('#cancel-visit').onclick = close;
+    const delVisitBtn = drawer.querySelector('#delete-visit-btn');
+    if (delVisitBtn && visitObj) {
+      delVisitBtn.onclick = async () => {
+        await deleteProRecord('visits', visitObj.id);
+        showToast('🗑 Site visit deleted & synced.', 'success');
+        close();
+        if (state.page === 'visits' || state.page === 'site-visits' || state.page === 'calendar') siteVisitsView();
+        else render();
+      };
+    }
 
     const btnResi = drawer.querySelector('#visit-cat-resi-btn');
     const btnComm = drawer.querySelector('#visit-cat-comm-btn');
@@ -3762,6 +5218,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
 
     const setVisitCategory = (cat) => {
       inputCat.value = cat;
+      if (drawer.querySelector('#visit-mode-input')?.value === 'BUILDER_CP') return;
       if (cat === 'COMMERCIAL') {
         btnComm.className = 'button primary';
         btnResi.className = 'button secondary';
@@ -3774,6 +5231,44 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         commFocusWrap.style.display = 'none';
       }
     };
+
+    if (isPro) {
+      const btnModeStd = drawer.querySelector('#visit-mode-standard-btn');
+      const btnModeCp = drawer.querySelector('#visit-mode-cp-btn');
+      const modeInput = drawer.querySelector('#visit-mode-input');
+      const stdPropWrap = drawer.querySelector('#visit-standard-prop-wrap');
+      const stdCatWrap = drawer.querySelector('#visit-standard-cat-wrap');
+      const cpFieldsWrap = drawer.querySelector('#visit-cp-fields-wrap');
+      const propSel = drawer.querySelector('#visit-prop-select');
+
+      const setVisitMode = (mode) => {
+        if (modeInput) modeInput.value = mode;
+        const isCpMode = mode === 'BUILDER_CP';
+        if (btnModeStd) btnModeStd.className = isCpMode ? 'button secondary' : 'button primary';
+        if (btnModeCp) btnModeCp.className = isCpMode ? 'button primary' : 'button secondary';
+        if (stdPropWrap) stdPropWrap.style.display = isCpMode ? 'none' : 'block';
+        if (stdCatWrap) stdCatWrap.style.display = isCpMode ? 'none' : 'block';
+        if (cpFieldsWrap) cpFieldsWrap.style.display = isCpMode ? 'grid' : 'none';
+        if (resiFocusWrap) resiFocusWrap.style.display = isCpMode ? 'none' : (inputCat.value === 'COMMERCIAL' ? 'none' : 'block');
+        if (commFocusWrap) commFocusWrap.style.display = isCpMode ? 'none' : (inputCat.value === 'COMMERCIAL' ? 'block' : 'none');
+        if (propSel) propSel.required = !isCpMode;
+      };
+      if (btnModeStd) btnModeStd.onclick = () => setVisitMode('STANDARD');
+      if (btnModeCp) btnModeCp.onclick = () => setVisitMode('BUILDER_CP');
+
+      const tagDateEl = drawer.querySelector('#visit-cp-tag-date');
+      const valEl = drawer.querySelector('#visit-cp-validity');
+      const expEl = drawer.querySelector('#visit-cp-expiry');
+      const statusPrev = drawer.querySelector('#visit-cp-status-preview');
+      const refreshCpPreview = () => {
+        const exp = computeCpTaggingExpiryDate(tagDateEl?.value, valEl?.value);
+        if (expEl) expEl.value = exp;
+        const st = getCpTaggingStatus({ cpTaggingDate: tagDateEl?.value, cpValidityDays: valEl?.value, cpExpiryDate: exp });
+        if (statusPrev) statusPrev.textContent = `Status: ${st.label} (Expiry: ${exp || '—'})`;
+      };
+      if (tagDateEl) tagDateEl.onchange = refreshCpPreview;
+      if (valEl) valEl.onchange = refreshCpPreview;
+    }
 
     if (btnResi) btnResi.onclick = () => setVisitCategory('RESIDENTIAL');
     if (btnComm) btnComm.onclick = () => setVisitCategory('COMMERCIAL');
@@ -3790,6 +5285,8 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     if (drawer.querySelector('#save-visit')) drawer.querySelector('#save-visit').onclick = async () => {
       const form = new FormData(drawer.querySelector('#visit-form'));
       const leadId = Number(form.get('leadId'));
+      const visitMode = (isPro && form.get('visitMode') === 'BUILDER_CP') ? 'BUILDER_CP' : 'STANDARD';
+      const isCpVisit = visitMode === 'BUILDER_CP';
       const propertyId = Number(form.get('propertyId'));
       const scheduledAt = form.get('scheduledAt');
       const status = form.get('status') || 'SCHEDULED';
@@ -3797,60 +5294,101 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       const propertyCategory = form.get('propertyCategory') || 'RESIDENTIAL';
       const isComm = propertyCategory === 'COMMERCIAL';
       const showingFocus = isComm ? (form.get('commFocus') || 'Floor plate layout, power load') : (form.get('resiFocus') || 'Natural light, parking slot');
+      const builderName = (form.get('builderName') || '').trim();
+      const projectName = (form.get('projectName') || '').trim();
+      const salesManagerName = (form.get('salesManagerName') || '').trim();
+      const salesManagerContact = (form.get('salesManagerContact') || '').trim();
+      const cpTaggingDate = form.get('cpTaggingDate') || toLocalDateInputValue();
+      const cpValidityDays = Number(form.get('cpValidityDays') || 60);
+      const cpExpiryDate = computeCpTaggingExpiryDate(cpTaggingDate, cpValidityDays);
+      const expectedBrokeragePct = Number(form.get('expectedBrokeragePct') || 2.0);
+      const cpStatusMeta = isCpVisit ? getCpTaggingStatus({ cpTaggingDate, cpValidityDays, cpExpiryDate }) : null;
 
-      if (!leadId || !propertyId) {
-        drawer.querySelector('#visit-notice').innerHTML = `<div class="notice error">Please select both a lead and a property.</div>`;
+      if (!leadId || (!isCpVisit && !propertyId) || (isCpVisit && (!builderName || !projectName))) {
+        drawer.querySelector('#visit-notice').innerHTML = `<div class="notice error">${isCpVisit ? 'Please select Client Lead and enter Builder Name + Project Name.' : 'Please select both a lead and a property.'}</div>`;
         return;
       }
       try {
-        const l = (state.leads || demoLeads).find(x => String(x.id) === String(leadId)) || { id: leadId, name: 'Client', phone: '+91 98765 43210' };
-        const p = (state.properties || demoProperties).find(x => String(x.id) === String(propertyId)) || { id: propertyId, title: 'Property', location: 'Thane', price: 12500000 };
+        const l = leads.find(x => String(x.id) === String(leadId)) || { id: leadId, name: 'Client', phone: '+91 98765 43210' };
+        const p = properties.find(x => String(x.id) === String(propertyId)) || { id: propertyId || null, title: isCpVisit ? `${builderName} — ${projectName}` : 'Property', location: 'Thane', price: 12500000 };
 
         const newVisit = {
-          id: Date.now(),
+          id: visitObj?.id || Date.now(),
+          _syncVersion: visitObj?._syncVersion,
+          visitMode,
           leadId: l.id,
           leadName: l.name,
           leadPhone: l.phone,
-          propertyId: p.id,
-          propertyTitle: p.title,
-          propertyLocation: p.location,
-          propertyPrice: p.price,
+          propertyId: isCpVisit ? (p.id || null) : p.id,
+          propertyTitle: isCpVisit ? `${builderName} — ${projectName}` : p.title,
+          propertyLocation: p.location || 'Thane',
+          propertyPrice: p.price || 0,
           propertyCategory,
           showingFocus,
-          scheduledAt: scheduledAt || new Date().toISOString(),
+          scheduledAt: scheduledAt || toLocalDateTimeInputValue(new Date(Date.now() + 86400000)),
           status: status,
-          interestLevel: null,
-          feedback: null,
-          notes: notes || (isComm ? 'Key with corporate reception desk' : 'Key with society security guard / main desk')
+          interestLevel: visitObj?.interestLevel || null,
+          feedback: visitObj?.feedback || null,
+          notes: notes || (isCpVisit ? `CP Tagging with ${builderName} (${projectName})` : (isComm ? 'Key with corporate reception desk' : 'Key with society security guard / main desk')),
+          ...(isCpVisit ? {
+            builderName,
+            projectName,
+            salesManagerName,
+            salesManagerContact,
+            cpTaggingDate,
+            cpValidityDays,
+            cpExpiryDate,
+            expectedBrokeragePct,
+            cpStatus: cpStatusMeta?.status || 'ACTIVE'
+          } : {}),
+          updatedAt: new Date().toISOString()
         };
 
         if (!state.visits || !state.visits.length) {
           state.visits = getStoredVisits();
         }
-        state.visits.unshift(newVisit);
-        if (typeof demoVisits !== 'undefined') demoVisits.unshift(newVisit);
+        if (visitObj) {
+          const idx = state.visits.findIndex(x => String(x.id) === String(visitObj.id));
+          if (idx !== -1) state.visits[idx] = newVisit;
+          else state.visits.unshift(newVisit);
+          if (typeof demoVisits !== 'undefined') {
+            const dIdx = demoVisits.findIndex(x => String(x.id) === String(visitObj.id));
+            if (dIdx !== -1) demoVisits[dIdx] = newVisit;
+            else demoVisits.unshift(newVisit);
+          }
+        } else {
+          state.visits.unshift(newVisit);
+          if (typeof demoVisits !== 'undefined') demoVisits.unshift(newVisit);
+        }
         localStorage.setItem('brokerai.visits', JSON.stringify(state.visits));
+        if (isPro && typeof pushProRecordToCloud === 'function') {
+          pushProRecordToCloud('visits', newVisit);
+        }
 
         // Auto-log follow-up reminder
-        if (!state.followUps || !state.followUps.length) state.followUps = getStoredFollowUps();
-        state.followUps.unshift({
-          id: Date.now() + 1,
-          leadId: l.id,
-          leadName: l.name,
-          leadPhone: l.phone,
-          title: `${isComm ? 'Commercial Inspection' : 'Showing'} for ${p.title} scheduled on ${new Date(scheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
-          type: 'SITE_VISIT',
-          propertyCategory,
-          priority: 'HIGH',
-          status: 'PENDING',
-          dueAt: scheduledAt,
-          isOverdue: false,
-          notes: `${showingFocus ? `Focus: ${showingFocus} | ` : ''}${notes || 'Confirm gate pass 30 mins prior'}`
-        });
-        localStorage.setItem('brokerai.followups', JSON.stringify(state.followUps));
-        localStorage.setItem('brokerai.followUps', JSON.stringify(state.followUps));
+        if (!visitObj) {
+          if (!state.followUps || !state.followUps.length) state.followUps = getStoredFollowUps();
+          state.followUps.unshift({
+            id: Date.now() + 1,
+            leadId: l.id,
+            leadName: l.name,
+            leadPhone: l.phone,
+            title: isCpVisit
+              ? `CP Tagging Lock: ${builderName} (${projectName}) for ${l.name} — Expires ${cpExpiryDate}`
+              : `${isComm ? 'Commercial Inspection' : 'Showing'} for ${p.title} scheduled on ${new Date(scheduledAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`,
+            type: 'SITE_VISIT',
+            propertyCategory,
+            priority: 'HIGH',
+            status: 'PENDING',
+            dueAt: isCpVisit ? `${cpExpiryDate}T10:00` : scheduledAt,
+            isOverdue: false,
+            notes: `${showingFocus ? `Focus: ${showingFocus} | ` : ''}${notes || 'Confirm gate pass 30 mins prior'}`
+          });
+          localStorage.setItem('brokerai.followups', JSON.stringify(state.followUps));
+          localStorage.setItem('brokerai.followUps', JSON.stringify(state.followUps));
+        }
 
-        showToast(`✓ ${isComm ? 'Commercial site inspection' : 'Site showing'} for ${esc(l.name)} scheduled successfully!`, 'success');
+        showToast(`✓ ${isCpVisit ? `Builder CP Visit (${projectName}, valid ${cpValidityDays}d until ${cpExpiryDate})` : (isComm ? 'Commercial site inspection' : 'Site showing')} for ${esc(l.name)} ${visitObj ? 'updated' : 'scheduled'} successfully!`, 'success');
 
         close();
         if (state.page === 'visits' || state.page === 'site-visits' || state.page === 'calendar') siteVisitsView();
@@ -3864,7 +5402,8 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
 
   function visitFeedbackDrawer(visit) {
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
-    const v = visit || (state.visits && state.visits[0]) || (typeof demoVisits !== 'undefined' ? demoVisits[0] : { id: 1, leadName: 'Rajesh Sharma', propertyTitle: '2 BHK Hiranandani', propertyLocation: 'Thane' });
+    const v = visit || (state.visits && state.visits[0]) || ((state.demo && typeof demoVisits !== 'undefined') ? demoVisits[0] : null);
+    if (!v) { showToast('No visit selected.', 'error'); return; }
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
     const drawer = document.createElement('aside');
@@ -3919,11 +5458,15 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         v.status = 'COMPLETED';
 
         if (!state.visits || !state.visits.length) {
-          state.visits = JSON.parse(JSON.stringify(demoVisits));
+          state.visits = (state.demo && typeof demoVisits !== 'undefined') ? JSON.parse(JSON.stringify(demoVisits)) : [];
         }
+        v.updatedAt = new Date().toISOString();
         const idx = state.visits.findIndex(item => item.id === v.id);
         if (idx !== -1) state.visits[idx] = v;
         localStorage.setItem('brokerai.visits', JSON.stringify(state.visits));
+        if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+          pushProRecordToCloud('visits', v);
+        }
 
         showToast(`✓ Showing feedback recorded for ${esc(visit.leadName)}!`, 'success');
 
@@ -3939,7 +5482,11 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
 
   // --- NOTIFICATIONS MODULE ---
   async function notificationsView() {
+    const allNotifs = Array.isArray(state.notifications) ? state.notifications : [];
     const unread = unreadNotifCount();
+    const overdueCount = allNotifs.filter(n => n.type === 'OVERDUE' || n.category === 'URGENT' || n.category === 'FOLLOWUP').length;
+    const visitCount = allNotifs.filter(n => n.type === 'VISIT' || n.category === 'TODAY' || n.category === 'SHOWING').length;
+    const docMatchCount = allNotifs.filter(n => n.type === 'DOC' || n.type === 'MATCH' || n.category === 'PAPERWORK' || n.category === 'MATCH').length;
     app.innerHTML = layout(`${pageHeader('Notification & Deal Alerts', state.demo ? 'Demo preview — real-time alerts on your leads, showings, and documents.' : 'Real-time alert center for showings, buyer matches, and overdue follow-ups.', `
       <div style="display:flex;gap:10px;">
         <button class="button secondary" id="mark-all-read-btn">✓ Mark All as Read</button>
@@ -3948,9 +5495,9 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       <!-- NOTIFICATION METRIC CARDS -->
       <div class="cards" style="margin-bottom:20px;">
         <article class="metric"><div class="metric-label">Unread Alerts</div><div class="metric-value" id="notif-stat-unread" style="color:#b42332;">${unread} New</div><div class="metric-note">Actionable items</div></article>
-        <article class="metric"><div class="metric-label">Overdue Reminders</div><div class="metric-value" id="notif-stat-overdue">1 Call</div><div class="metric-note">Needs attention</div></article>
-        <article class="metric"><div class="metric-label">Today's Showings</div><div class="metric-value">2 Visits</div><div class="metric-note">Appointments booked</div></article>
-        <article class="metric"><div class="metric-label">Deals & Paperwork</div><div class="metric-value">2 Alerts</div><div class="metric-note">Token & AI matches</div></article>
+        <article class="metric"><div class="metric-label">Overdue Reminders</div><div class="metric-value" id="notif-stat-overdue">${overdueCount} ${overdueCount === 1 ? 'Call' : 'Calls'}</div><div class="metric-note">Needs attention</div></article>
+        <article class="metric"><div class="metric-label">Today's Showings</div><div class="metric-value">${visitCount} ${visitCount === 1 ? 'Visit' : 'Visits'}</div><div class="metric-note">Appointments booked</div></article>
+        <article class="metric"><div class="metric-label">Deals & Paperwork</div><div class="metric-value">${docMatchCount} ${docMatchCount === 1 ? 'Alert' : 'Alerts'}</div><div class="metric-note">Token & AI matches</div></article>
       </div>
 
       <div class="filters">
@@ -4705,7 +6252,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       rows.push(r.map(escapeCsvCell).join(','));
     });
 
-    const filename = `BrokerAI_Buyer_Leads_${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `BrokerAI_Buyer_Leads_${toLocalDateInputValue()}.csv`;
     downloadCsvFile(filename, '\uFEFF' + rows.join('\r\n'));
     showToast(`✓ Exported ${leads.length} leads to ${filename}`, 'success');
   }
@@ -4739,7 +6286,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       rows.push(r.map(escapeCsvCell).join(','));
     });
 
-    const filename = `BrokerAI_Property_Inventory_${new Date().toISOString().slice(0, 10)}.csv`;
+    const filename = `BrokerAI_Property_Inventory_${toLocalDateInputValue()}.csv`;
     downloadCsvFile(filename, '\uFEFF' + rows.join('\r\n'));
     showToast(`✓ Exported ${properties.length} properties to ${filename}`, 'success');
   }
@@ -4948,8 +6495,8 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         const existing = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
         state.leads = [...parsedItems, ...existing];
         localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
-        if (typeof cloudSyncEngine !== 'undefined' && cloudSyncEngine.saveLeads) {
-          cloudSyncEngine.saveLeads(state.leads);
+        if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
+          parsedItems.forEach(item => pushProRecordToCloud('leads', item));
         }
         showToast(`🎉 Successfully imported ${parsedItems.length} buyer leads into your CRM!`, 'success');
         close();
@@ -4958,8 +6505,8 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         const existing = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
         state.properties = [...parsedItems, ...existing];
         localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
-        if (typeof cloudSyncEngine !== 'undefined' && cloudSyncEngine.saveProperties) {
-          cloudSyncEngine.saveProperties(state.properties);
+        if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
+          parsedItems.forEach(item => pushProRecordToCloud('properties', item));
         }
         showToast(`🎉 Successfully imported ${parsedItems.length} property listings into your Portfolio!`, 'success');
         close();
@@ -4973,10 +6520,10 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     let list = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     state.leads = list;
 
-    const totalCount = list.length || 24;
-    const hotCount = list.filter(l => l.temperature === 'HOT').length || 8;
-    const warmCount = list.filter(l => l.temperature === 'WARM').length || 6;
-    const coldCount = list.filter(l => l.temperature === 'COLD').length || 10;
+    const totalCount = list.length;
+    const hotCount = list.filter(l => l.temperature === 'HOT').length;
+    const warmCount = list.filter(l => l.temperature === 'WARM').length;
+    const coldCount = list.filter(l => l.temperature === 'COLD').length;
 
     app.innerHTML = layout(`
       <!-- HEADER -->
@@ -5097,7 +6644,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       tbody.querySelectorAll('[data-wa-lead]').forEach(b => {
         b.onclick = () => {
           const lead = currentList.find(x => String(x.id) === String(b.dataset.waLead)) || currentList[0];
-          const prop = (state.properties && state.properties.length ? state.properties : demoProperties)[0];
+          const prop = (state.properties && state.properties.length ? state.properties : getStoredProperties())[0] || null;
           whatsAppDispatcherModal(prop, lead);
         };
       });
@@ -5165,6 +6712,9 @@ Best regards,
     const defaultStage = leadObj?.stage || 'NEW';
     const defaultTemp = leadObj?.temperature || 'HOT';
     const defaultAgent = leadObj?.assignedAgentName || leadObj?.assignedTo || (state.user?.fullName || 'Aarav Mehta');
+    const defaultIntent = (leadObj?.requirement?.transactionType === 'RENT') ? 'RENT' : 'BUY';
+    const isLeadComm = leadObj?.requirement?.propertyCategory === 'COMMERCIAL' || leadObj?.requirement?.bhk === 0;
+    const defaultBhk = isLeadComm ? '0' : String(leadObj?.requirement?.bhk || 2);
     const defaultNotes = leadObj?.notes || '';
 
     drawer.innerHTML = `
@@ -5203,7 +6753,7 @@ Best regards,
               <select class="select" name="assignedTo">
                 <option value="Aarav Mehta" ${defaultAgent === 'Aarav Mehta' ? 'selected' : ''}>Aarav Mehta (Senior Broker)</option>
                 <option value="Sana Khan" ${defaultAgent === 'Sana Khan' ? 'selected' : ''}>Sana Khan (Commercial Specialist)</option>
-                <option value="${esc(state.user?.fullName || 'Self')}" selected>${esc(state.user?.fullName || 'Self')}</option>
+                <option value="${esc(state.user?.fullName || 'Self')}" ${defaultAgent !== 'Aarav Mehta' && defaultAgent !== 'Sana Khan' ? 'selected' : ''}>${esc(state.user?.fullName || 'Self')}</option>
               </select>
             </div>
           </div>
@@ -5218,18 +6768,18 @@ Best regards,
             <div class="field">
               <label>Transaction Intent *</label>
               <select class="select" id="lead-intent-select" name="transactionType">
-                <option value="BUY" selected>FOR BUYING (Outright Purchase)</option>
-                <option value="RENT">FOR RENTING (Monthly Lease)</option>
+                <option value="BUY" ${defaultIntent === 'BUY' ? 'selected' : ''}>FOR BUYING (Outright Purchase)</option>
+                <option value="RENT" ${defaultIntent === 'RENT' ? 'selected' : ''}>FOR RENTING (Monthly Lease)</option>
               </select>
             </div>
             <div class="field">
               <label>Configuration (BHK / Type) *</label>
               <select class="select" id="lead-bhk-select" name="bhk">
-                <option value="1">1 BHK Flat / Studio</option>
-                <option value="2" selected>2 BHK Luxury Flat</option>
-                <option value="3">3 BHK Premium Flat</option>
-                <option value="4">4 BHK Penthouse / Villa</option>
-                <option value="0">Commercial Office / Shop</option>
+                <option value="1" ${defaultBhk === '1' ? 'selected' : ''}>1 BHK Flat / Studio</option>
+                <option value="2" ${defaultBhk === '2' ? 'selected' : ''}>2 BHK Luxury Flat</option>
+                <option value="3" ${defaultBhk === '3' ? 'selected' : ''}>3 BHK Premium Flat</option>
+                <option value="4" ${defaultBhk === '4' ? 'selected' : ''}>4 BHK Penthouse / Villa</option>
+                <option value="0" ${defaultBhk === '0' ? 'selected' : ''}>Commercial Office / Shop</option>
               </select>
             </div>
             <div class="field">
@@ -5275,6 +6825,7 @@ Best regards,
       </form>
 
       <div class="form-actions">
+        ${(leadObj && isProCloserUser()) ? `<button type="button" class="button secondary" id="delete-lead-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
         <button class="button secondary" id="cancel-lead">Cancel</button>
         <button class="button primary" id="save-lead-btn" style="background:#15803d;font-weight:750;">
           ${leadObj ? '✓ Update Buyer Lead' : '＋ Save & Add to Pipeline'}
@@ -5286,6 +6837,17 @@ Best regards,
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-lead')) drawer.querySelector('#cancel-lead').onclick = close;
+    const delLeadBtn = drawer.querySelector('#delete-lead-btn');
+    if (delLeadBtn && leadObj) {
+      delLeadBtn.onclick = async () => {
+        await deleteProRecord('leads', leadObj.id);
+        showToast(`🗑 Lead "${esc(leadObj.name)}" deleted & synced.`, 'success');
+        close();
+        if (state.page === 'leads') leadsView();
+        else if (state.page === 'clients') clientsView();
+        else render();
+      };
+    }
 
     const doSaveLead = () => {
       const form = new FormData(drawer.querySelector('#lead-form'));
@@ -5293,7 +6855,8 @@ Best regards,
       const phone = (form.get('phone') || '').trim();
       const email = (form.get('email') || '').trim();
       const transactionType = form.get('transactionType') || 'BUY';
-      const bhkVal = Number(form.get('bhk')) || 2;
+      const rawBhk = form.get('bhk');
+      const bhkVal = rawBhk === '0' ? 0 : (Number(rawBhk) || 2);
       const preferredLocation = (form.get('preferredLocation') || 'Thane West').trim();
       const budget = Number(form.get('budget')) || (transactionType === 'BUY' ? 12500000 : 45000);
       const timeline = form.get('timeline') || 'Immediate (15 Days)';
@@ -5311,6 +6874,7 @@ Best regards,
 
       const payload = {
         id: leadObj?.id || Date.now(),
+        _syncVersion: leadObj?._syncVersion,
         name,
         phone,
         email,
@@ -5331,7 +6895,8 @@ Best regards,
           preferredLocations: [preferredLocation, 'Thane West', 'Hiranandani Estate'],
           notes: notes || `Looking for ${bhkVal ? bhkVal + ' BHK' : 'Commercial'} ${transactionType === 'BUY' ? 'to Buy' : 'for Rent'} in ${preferredLocation}`
         },
-        createdAt: leadObj?.createdAt || new Date().toISOString()
+        createdAt: leadObj?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
       };
 
       if (!state.leads || !state.leads.length) {
@@ -5352,6 +6917,9 @@ Best regards,
       }
 
       localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
+      if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+        pushProRecordToCloud('leads', payload);
+      }
       logAuditEvent(`👤 Added Buyer Lead: ${name} (Budget: ₹${(budget/100000).toFixed(1)}L, ${bhkVal ? bhkVal + ' BHK' : 'Commercial'})`);
       showToast(`✓ Buyer Lead "${esc(name)}" saved to CRM!`, 'success');
 
@@ -5371,6 +6939,13 @@ Best regards,
   // --- 1. VISUAL PROPERTY GALLERY & FLOOR PLAN VIEWER ---
     // --- 1. VISUAL PROPERTY GALLERY & FLOOR PLAN VIEWER (FLAWLESS FUNCTIONING) ---
   function propertyGalleryModal(prop) {
+    if (!prop) {
+      prop = (state.properties && state.properties[0]) || (state.demo && typeof demoProperties !== 'undefined' ? demoProperties[0] : null);
+    }
+    if (!prop) {
+      showToast('Add a property first to open the Photo & Floor Plan Gallery.', 'info');
+      return;
+    }
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -5605,8 +7180,14 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
     printWindow.document.close();
   }
 
-  // --- 2. ONE-CLICK WHATSAPP PDF BROCHURE / FLYER GENERATOR ---
   function propertyBrochurePdfModal(prop) {
+    if (!prop) {
+      prop = (state.properties && state.properties[0]) || (state.demo && typeof demoProperties !== 'undefined' ? demoProperties[0] : null);
+    }
+    if (!prop) {
+      showToast('Add a property first to generate a WhatsApp Brochure PDF.', 'info');
+      return;
+    }
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -5780,8 +7361,14 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
     };
   }
 
-  // --- 3. 50:50 CO-BROKERING COMMISSION SPLIT AGREEMENT (MOU) ---
   function coBrokeringAgreementModal(prop) {
+    if (!prop) {
+      prop = (state.properties && state.properties[0]) || (state.demo && typeof demoProperties !== 'undefined' ? demoProperties[0] : null);
+    }
+    if (!prop) {
+      showToast('Add a property first to generate a Co-Brokering Split MoU.', 'info');
+      return;
+    }
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -5986,8 +7573,8 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
     let list = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     state.leads = list;
 
-    const totalClients = list.length || 18;
-    const activeClients = list.filter(l => l.stage !== 'LOST' && l.temperature !== 'COLD').length || 13;
+    const totalClients = list.length;
+    const activeClients = list.filter(l => l.stage !== 'LOST' && l.temperature !== 'COLD').length;
     const inactiveClients = totalClients - activeClients;
 
     app.innerHTML = layout(`
@@ -6099,7 +7686,7 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
       tbody.querySelectorAll('[data-wa-id]').forEach(b => {
         b.onclick = () => {
           const lead = list.find(x => x.id == b.dataset.waId) || list[0];
-          const prop = (state.properties && state.properties.length ? state.properties : demoProperties)[0];
+          const prop = (state.properties && state.properties.length ? state.properties : (state.demo ? demoProperties : []))[0] || null;
           whatsAppDispatcherModal(prop, lead);
         };
       });
@@ -6126,9 +7713,9 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
     let list = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
     state.properties = list;
 
-    const totalCount = list.length || 12;
-    const saleCount = list.filter(p => p.listingType === 'SALE').length || 9;
-    const rentCount = list.filter(p => p.listingType === 'RENT').length || 3;
+    const totalCount = list.length;
+    const saleCount = list.filter(p => p.listingType === 'SALE').length;
+    const rentCount = list.filter(p => p.listingType === 'RENT').length;
 
     app.innerHTML = layout(`
       <!-- HEADER -->
@@ -6157,6 +7744,10 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
         </div>
       </div>
 
+      ${isProCloserUser() ? `
+        <div id="pro-contextual-filters" style="display:none;background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;margin-bottom:14px;"></div>
+      ` : ''}
+
       <!-- APPLE PROPERTIES TABLE -->
       <div class="apple-table-container">
         <table class="apple-table" id="properties-table">
@@ -6183,8 +7774,123 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
     if (document.querySelector('#export-props-csv-btn')) document.querySelector('#export-props-csv-btn').onclick = () => exportPropertiesCsv();
 
     let activeTab = 'ALL';
+    const isPro = isProCloserUser();
+    const proFiltersState = {
+      salePossession: '',
+      saleParkingType: '',
+      saleMetroLine4: '',
+      saleMinCarpet: '',
+      saleMinFloor: '',
+      rentTenantPref: '',
+      rentMaxDeposit: '',
+      rentPoliceStatus: '',
+      rentNocStatus: ''
+    };
     const searchInput = document.querySelector('#property-search');
     const tbody = document.querySelector('#properties-tbody');
+    const proCtxContainer = document.querySelector('#pro-contextual-filters');
+
+    const renderContextualFilterBar = () => {
+      if (!isPro || !proCtxContainer) return;
+      if (activeTab === 'SALE') {
+        proCtxContainer.style.display = 'block';
+        proCtxContainer.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:11.5px;font-weight:800;color:#1e40af;text-transform:uppercase;">Thane Sale Property Filters</span>
+            <button type="button" class="link-button" id="pro-reset-ctx-filters" style="font-size:11.5px;">Reset Sale Filters</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;">
+            <select class="select" id="filter-sale-possession" style="font-size:12px;">
+              <option value="">Possession: All</option>
+              <option value="READY_TO_MOVE" ${proFiltersState.salePossession === 'READY_TO_MOVE' ? 'selected' : ''}>Ready to Move (OC)</option>
+              <option value="UNDER_CONSTRUCTION" ${proFiltersState.salePossession === 'UNDER_CONSTRUCTION' ? 'selected' : ''}>Under Construction</option>
+            </select>
+            <select class="select" id="filter-sale-parking" style="font-size:12px;">
+              <option value="">Parking Type: All</option>
+              <option value="STILT" ${proFiltersState.saleParkingType === 'STILT' ? 'selected' : ''}>Stilt Covered</option>
+              <option value="PUZZLE" ${proFiltersState.saleParkingType === 'PUZZLE' ? 'selected' : ''}>Puzzle Parking</option>
+              <option value="STACK" ${proFiltersState.saleParkingType === 'STACK' ? 'selected' : ''}>Stack Parking</option>
+            </select>
+            <select class="select" id="filter-sale-metro" style="font-size:12px;">
+              <option value="">Metro Line 4: All</option>
+              <option value="WALKABLE" ${proFiltersState.saleMetroLine4 === 'WALKABLE' ? 'selected' : ''}>Walkable (&lt;500m)</option>
+              <option value="NEARBY" ${proFiltersState.saleMetroLine4 === 'NEARBY' ? 'selected' : ''}>Nearby (500m–2km)</option>
+              <option value="FEEDER" ${proFiltersState.saleMetroLine4 === 'FEEDER' ? 'selected' : ''}>2km+ / Feeder</option>
+            </select>
+            <input type="number" class="input" id="filter-sale-min-carpet" placeholder="Min RERA Carpet (sq.ft)" value="${esc(proFiltersState.saleMinCarpet)}" style="font-size:12px;" />
+            <input type="number" class="input" id="filter-sale-min-floor" placeholder="Min Floor #" value="${esc(proFiltersState.saleMinFloor)}" style="font-size:12px;" />
+          </div>
+        `;
+        const bind = (sel, key, evt = 'change') => {
+          const el = proCtxContainer.querySelector(sel);
+          if (el) el[`on${evt}`] = () => { proFiltersState[key] = el.value; renderProps(); };
+        };
+        bind('#filter-sale-possession', 'salePossession');
+        bind('#filter-sale-parking', 'saleParkingType');
+        bind('#filter-sale-metro', 'saleMetroLine4');
+        bind('#filter-sale-min-carpet', 'saleMinCarpet', 'input');
+        bind('#filter-sale-min-floor', 'saleMinFloor', 'input');
+        const rst = proCtxContainer.querySelector('#pro-reset-ctx-filters');
+        if (rst) rst.onclick = () => {
+          proFiltersState.salePossession = '';
+          proFiltersState.saleParkingType = '';
+          proFiltersState.saleMetroLine4 = '';
+          proFiltersState.saleMinCarpet = '';
+          proFiltersState.saleMinFloor = '';
+          renderContextualFilterBar();
+          renderProps();
+        };
+      } else if (activeTab === 'RENT') {
+        proCtxContainer.style.display = 'block';
+        proCtxContainer.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+            <span style="font-size:11.5px;font-weight:800;color:#047857;text-transform:uppercase;">Thane Rental Property Filters</span>
+            <button type="button" class="link-button" id="pro-reset-ctx-filters" style="font-size:11.5px;">Reset Rental Filters</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;">
+            <select class="select" id="filter-rent-tenant" style="font-size:12px;">
+              <option value="">Tenant Pref: All</option>
+              <option value="FAMILY" ${proFiltersState.rentTenantPref === 'FAMILY' ? 'selected' : ''}>Family Preferred</option>
+              <option value="BACHELOR" ${proFiltersState.rentTenantPref === 'BACHELOR' ? 'selected' : ''}>Bachelor Allowed</option>
+              <option value="BOTH" ${proFiltersState.rentTenantPref === 'BOTH' ? 'selected' : ''}>Both (Family &amp; Bachelor)</option>
+            </select>
+            <input type="number" class="input" id="filter-rent-max-deposit" placeholder="Max Deposit (₹)" value="${esc(proFiltersState.rentMaxDeposit)}" style="font-size:12px;" />
+            <select class="select" id="filter-rent-police" style="font-size:12px;">
+              <option value="">Police Verification: All</option>
+              <option value="COMPLETED" ${proFiltersState.rentPoliceStatus === 'COMPLETED' ? 'selected' : ''}>Completed</option>
+              <option value="PENDING" ${proFiltersState.rentPoliceStatus === 'PENDING' ? 'selected' : ''}>Pending</option>
+              <option value="REQUIRED" ${proFiltersState.rentPoliceStatus === 'REQUIRED' ? 'selected' : ''}>Required by Owner</option>
+            </select>
+            <select class="select" id="filter-rent-noc" style="font-size:12px;">
+              <option value="">Society NOC: All</option>
+              <option value="OBTAINED" ${proFiltersState.rentNocStatus === 'OBTAINED' ? 'selected' : ''}>Obtained</option>
+              <option value="PENDING" ${proFiltersState.rentNocStatus === 'PENDING' ? 'selected' : ''}>Pending</option>
+              <option value="REQUIRED" ${proFiltersState.rentNocStatus === 'REQUIRED' ? 'selected' : ''}>Required</option>
+            </select>
+          </div>
+        `;
+        const bind = (sel, key, evt = 'change') => {
+          const el = proCtxContainer.querySelector(sel);
+          if (el) el[`on${evt}`] = () => { proFiltersState[key] = el.value; renderProps(); };
+        };
+        bind('#filter-rent-tenant', 'rentTenantPref');
+        bind('#filter-rent-max-deposit', 'rentMaxDeposit', 'input');
+        bind('#filter-rent-police', 'rentPoliceStatus');
+        bind('#filter-rent-noc', 'rentNocStatus');
+        const rst = proCtxContainer.querySelector('#pro-reset-ctx-filters');
+        if (rst) rst.onclick = () => {
+          proFiltersState.rentTenantPref = '';
+          proFiltersState.rentMaxDeposit = '';
+          proFiltersState.rentPoliceStatus = '';
+          proFiltersState.rentNocStatus = '';
+          renderContextualFilterBar();
+          renderProps();
+        };
+      } else {
+        proCtxContainer.style.display = 'none';
+        proCtxContainer.innerHTML = '';
+      }
+    };
 
     const renderProps = () => {
       const currentList = (state.properties && state.properties.length) ? state.properties : list;
@@ -6192,6 +7898,36 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
       let filtered = currentList.filter(p => {
         if (activeTab !== 'ALL' && p.listingType !== activeTab) return false;
         if (q && !`${p.title} ${p.location} ${p.society || ''} ${p.propertyCategory || ''}`.toLowerCase().includes(q)) return false;
+        if (isPro && activeTab === 'SALE') {
+          if (proFiltersState.salePossession && p.possessionStatus !== proFiltersState.salePossession) return false;
+          if (proFiltersState.saleParkingType && p.parkingType !== proFiltersState.saleParkingType) return false;
+          if (proFiltersState.saleMetroLine4 && p.metroLine4Proximity !== proFiltersState.saleMetroLine4) return false;
+          if (proFiltersState.saleMinCarpet) {
+            const cVal = Number(p.reraCarpetArea);
+            if (!Number.isFinite(cVal) || cVal < Number(proFiltersState.saleMinCarpet)) return false;
+          }
+          if (proFiltersState.saleMinFloor) {
+            const fVal = Number(p.floorNumber);
+            if (!Number.isFinite(fVal) || fVal < Number(proFiltersState.saleMinFloor)) return false;
+          }
+        }
+        if (isPro && activeTab === 'RENT') {
+          if (proFiltersState.rentTenantPref) {
+            const tp = p.tenantPreference || '';
+            if (!tp) return false;
+            if (proFiltersState.rentTenantPref === 'BOTH') {
+              if (tp !== 'BOTH') return false;
+            } else if (tp !== proFiltersState.rentTenantPref && tp !== 'BOTH') {
+              return false;
+            }
+          }
+          if (proFiltersState.rentMaxDeposit) {
+            const dep = Number(p.depositAmount);
+            if (!Number.isFinite(dep) || p.depositAmount === '' || p.depositAmount === null || p.depositAmount === undefined || dep > Number(proFiltersState.rentMaxDeposit)) return false;
+          }
+          if (proFiltersState.rentPoliceStatus && p.policeVerificationStatus !== proFiltersState.rentPoliceStatus) return false;
+          if (proFiltersState.rentNocStatus && p.societyNocStatus !== proFiltersState.rentNocStatus) return false;
+        }
         return true;
       });
 
@@ -6206,6 +7942,20 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
         const priceStr = formatPrice(p.price, p.listingType);
         const typeLabel = p.bhk ? `${p.bhk} BHK Apartment` : (p.propertyCategory || 'Residential');
         const isAvail = p.status === 'AVAILABLE';
+        const proMetaTags = [];
+        if (isPro) {
+          if (!isRent) {
+            if (p.reraCarpetArea) proMetaTags.push(`RERA ${p.reraCarpetArea} sq.ft`);
+            if (p.floorNumber) proMetaTags.push(`Floor ${p.floorNumber}${p.totalFloors ? '/' + p.totalFloors : ''}`);
+            if (p.parkingType) proMetaTags.push(`${p.parkingType} Parking`);
+            if (p.metroLine4Proximity) proMetaTags.push(`Metro 4: ${p.metroLine4Proximity}`);
+          } else {
+            if (p.tenantPreference) proMetaTags.push(`Tenant: ${p.tenantPreference}`);
+            if (p.depositAmount) proMetaTags.push(`Deposit ₹${Number(p.depositAmount).toLocaleString('en-IN')}`);
+            if (p.lockInMonths) proMetaTags.push(`${p.lockInMonths}m Lock-in`);
+            if (p.societyNocStatus) proMetaTags.push(`NOC: ${p.societyNocStatus}`);
+          }
+        }
 
         return `
           <tr>
@@ -6213,8 +7963,9 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
               <div style="display:flex;align-items:center;gap:12px;">
                 <img src="${esc(photoUrl)}" style="width:48px;height:48px;border-radius:10px;object-fit:cover;border:1px solid #e2e8f0;flex-shrink:0;" alt="Prop" onerror="this.src='https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&fit=crop&w=120&q=80'" />
                 <div>
-                  <div style="font-weight:700;color:#0f172a;">${esc(p.title)}</div>
+                  <div style="font-weight:700;color:#0f172a;">${esc(p.title)} ${isPro ? privacyInventorySourceBadge(p) : ''}</div>
                   <div style="font-size:12px;color:#64748b;margin-top:1px;">${p.carpetAreaSqFt || p.area ? (p.carpetAreaSqFt || p.area) + ' sq.ft · ' : ''}${esc(p.society || p.location)}</div>
+                  ${proMetaTags.length ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${proMetaTags.map(t => esc(t)).join(' · ')}</div>` : ''}
                 </div>
               </div>
             </td>
@@ -6242,14 +7993,14 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
       tbody.querySelectorAll('[data-wa-prop]').forEach(b => {
         b.onclick = () => {
           const prop = currentList.find(x => String(x.id) === String(b.dataset.waProp)) || currentList[0];
-          const lead = (state.leads && state.leads.length ? state.leads : demoLeads)[0];
+          const lead = (state.leads && state.leads.length ? state.leads : (state.demo ? demoLeads : []))[0] || null;
           whatsAppDispatcherModal(prop, lead);
         };
       });
       tbody.querySelectorAll('[data-cost-prop]').forEach(b => {
         b.onclick = () => {
           const prop = currentList.find(x => String(x.id) === String(b.dataset.costProp)) || currentList[0];
-          costSheetDrawer(prop);
+          costSheetModal(prop);
         };
       });
       tbody.querySelectorAll('[data-view-prop]').forEach(b => {
@@ -6257,6 +8008,7 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
       });
     };
 
+    renderContextualFilterBar();
     renderProps();
 
     if (searchInput) searchInput.oninput = () => renderProps();
@@ -6266,6 +8018,7 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
         document.querySelectorAll('#prop-filter-tabs .apple-tab-btn').forEach(x => x.classList.remove('active'));
         btn.classList.add('active');
         activeTab = btn.dataset.tab;
+        renderContextualFilterBar();
         renderProps();
       };
     });
@@ -6273,8 +8026,8 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
 
   function whatsAppDispatcherModal(property = null, preselectedLead = null, customData = {}) {
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
-    const allProps = (state.properties && state.properties.length) ? state.properties : demoProperties;
-    const allLeads = (state.leads && state.leads.length) ? state.leads : demoLeads;
+    const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
+    const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
 
     const prop = property || allProps[0] || {
       id: 201,
@@ -6490,7 +8243,7 @@ ${agencyBranding}
 
         // Log follow-up activity automatically
         if (currentLead) {
-          if (!state.followUps) state.followUps = demoFollowUps;
+          if (!state.followUps) state.followUps = (state.demo && typeof demoFollowUps !== 'undefined') ? demoFollowUps : [];
           state.followUps.unshift({
             id: Date.now(),
             leadId: currentLead.id,
@@ -7085,24 +8838,129 @@ ${agencyBranding}
           </div>
         </div>
 
-        <!-- SECTION 4: OWNER INFORMATION -->
+        <!-- SECTION 4: OWNER / INVENTORY SOURCE INFORMATION -->
         <div class="form-section" style="background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:16px;">
           <h3 style="display:flex;align-items:center;gap:6px;color:#92400e;margin-top:0;">
-            <span>🏠</span> Property Owner (Seller / Landlord) Contact
+            <span>🏠</span> ${isProCloserUser() ? 'Inventory Source & Owner / Co-Broker Details' : 'Property Owner (Seller / Landlord) Contact'}
           </h3>
           <div class="form-grid">
+            ${isProCloserUser() ? `
+              <div class="field">
+                <label>Inventory Source Type</label>
+                <select class="select" name="sourceType" id="prop-source-type-select">
+                  <option value="DIRECT_OWNER" ${propObj?.sourceType === 'DIRECT_OWNER' ? 'selected' : ''}>Direct Owner</option>
+                  <option value="CO_BROKER" ${propObj?.sourceType === 'CO_BROKER' ? 'selected' : ''}>Co-Broker / CP Inventory</option>
+                  <option value="UNKNOWN" ${(!propObj?.sourceType || propObj?.sourceType === 'UNKNOWN') ? 'selected' : ''}>Unknown / Unverified Source</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Original Listing Source</label>
+                <input class="input" name="originalListingSource" placeholder="e.g. WhatsApp Group, Walk-in, CP Network" value="${esc(propObj?.originalListingSource || propObj?.listingSource || '')}" />
+              </div>
+              <div class="field">
+                <label>Source Broker / CP Name (Internal)</label>
+                <input class="input" name="sourceBrokerName" placeholder="e.g. Rajesh CP" value="${esc(state.clientMode ? privacyName(propObj?.sourceBrokerName || '', '') : (propObj?.sourceBrokerName || ''))}" ${state.clientMode ? 'readonly' : ''} />
+              </div>
+              <div class="field">
+                <label>Source Broker / CP Contact (Internal)</label>
+                <input class="input" name="sourceBrokerPhone" placeholder="+91 98..." value="${esc(state.clientMode ? privacyPhone(propObj?.sourceBrokerPhone || '', '') : (propObj?.sourceBrokerPhone || ''))}" ${state.clientMode ? 'readonly' : ''} />
+              </div>
+            ` : ''}
             <div class="field">
-              <label>Owner Full Name *</label>
-              <input class="input" name="ownerName" required placeholder="e.g. Suresh Patil" value="${esc(propObj?.ownerName || '')}" />
+              <label>Owner Full Name ${isProCloserUser() ? '' : '*'}</label>
+              <input class="input" name="ownerName" ${isProCloserUser() ? '' : 'required'} placeholder="e.g. Suresh Patil" value="${esc(state.clientMode ? privacyName(propObj?.ownerName || '', '') : (propObj?.ownerName || ''))}" />
             </div>
             <div class="field">
-              <label>Owner Mobile (WhatsApp) *</label>
-              <input class="input" name="ownerPhone" required placeholder="+91 98210 11223" value="${esc(propObj?.ownerPhone || '')}" />
+              <label>Owner Mobile (WhatsApp) ${isProCloserUser() ? '' : '*'}</label>
+              <input class="input" name="ownerPhone" ${isProCloserUser() ? '' : 'required'} placeholder="+91 98210 11223" value="${esc(state.clientMode ? privacyPhone(propObj?.ownerPhone || '', '') : (propObj?.ownerPhone || ''))}" />
             </div>
           </div>
         </div>
+
+        ${isProCloserUser() ? `
+          <!-- SECTION 5 (PRO ONLY): THANE SALE & RENTAL CONTEXTUAL ATTRIBUTES -->
+          <div class="form-section" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:16px;">
+            <div id="pro-sale-specs-box" style="display:${(propObj?.listingType || 'SALE') === 'SALE' ? 'block' : 'none'};">
+              <h3 style="display:flex;align-items:center;gap:6px;color:#1e40af;margin-top:0;">🏙️ Thane Sale Specifications (Optional)</h3>
+              <div class="form-grid">
+                <div class="field">
+                  <label>RERA Carpet Area (sq.ft)</label>
+                  <input class="input" name="reraCarpetArea" type="number" min="0" placeholder="e.g. 742" value="${esc(propObj?.reraCarpetArea ?? '')}" />
+                </div>
+                <div class="field">
+                  <label>Parking Type</label>
+                  <select class="select" name="parkingType">
+                    <option value="" ${!propObj?.parkingType ? 'selected' : ''}>Unspecified</option>
+                    <option value="STILT" ${propObj?.parkingType === 'STILT' ? 'selected' : ''}>Stilt Covered</option>
+                    <option value="PUZZLE" ${propObj?.parkingType === 'PUZZLE' ? 'selected' : ''}>Puzzle Parking</option>
+                    <option value="STACK" ${propObj?.parkingType === 'STACK' ? 'selected' : ''}>Stack Parking</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Floor Number</label>
+                  <input class="input" name="floorNumber" type="number" min="0" placeholder="e.g. 14" value="${esc(propObj?.floorNumber ?? '')}" />
+                </div>
+                <div class="field">
+                  <label>Total Building Floors</label>
+                  <input class="input" name="totalFloors" type="number" min="1" placeholder="e.g. 28" value="${esc(propObj?.totalFloors ?? '')}" />
+                </div>
+                <div class="field full">
+                  <label>Metro Line 4 Proximity</label>
+                  <select class="select" name="metroLine4Proximity">
+                    <option value="" ${!propObj?.metroLine4Proximity ? 'selected' : ''}>Unspecified</option>
+                    <option value="WALKABLE" ${propObj?.metroLine4Proximity === 'WALKABLE' ? 'selected' : ''}>Walkable (&lt;500m to Metro Line 4 Station)</option>
+                    <option value="NEARBY" ${propObj?.metroLine4Proximity === 'NEARBY' ? 'selected' : ''}>Nearby (500m–2 km)</option>
+                    <option value="FEEDER" ${propObj?.metroLine4Proximity === 'FEEDER' ? 'selected' : ''}>2 km+ / Auto Feeder</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div id="pro-rent-specs-box" style="display:${propObj?.listingType === 'RENT' ? 'block' : 'none'};">
+              <h3 style="display:flex;align-items:center;gap:6px;color:#047857;margin-top:0;">🔑 Thane Rental Specifications (Optional)</h3>
+              <div class="form-grid">
+                <div class="field">
+                  <label>Tenant Preference</label>
+                  <select class="select" name="tenantPreference">
+                    <option value="" ${!propObj?.tenantPreference ? 'selected' : ''}>Unspecified</option>
+                    <option value="FAMILY" ${propObj?.tenantPreference === 'FAMILY' ? 'selected' : ''}>Family Only</option>
+                    <option value="BACHELOR" ${propObj?.tenantPreference === 'BACHELOR' ? 'selected' : ''}>Bachelor Allowed</option>
+                    <option value="BOTH" ${propObj?.tenantPreference === 'BOTH' ? 'selected' : ''}>Both (Family &amp; Bachelor)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Security Deposit (₹)</label>
+                  <input class="input" name="depositAmount" type="number" min="0" placeholder="e.g. 150000" value="${esc(propObj?.depositAmount ?? '')}" />
+                </div>
+                <div class="field">
+                  <label>Lock-in Period (Months)</label>
+                  <input class="input" name="lockInMonths" type="number" min="0" placeholder="e.g. 6" value="${esc(propObj?.lockInMonths ?? '')}" />
+                </div>
+                <div class="field">
+                  <label>Police Verification Status</label>
+                  <select class="select" name="policeVerificationStatus">
+                    <option value="" ${!propObj?.policeVerificationStatus ? 'selected' : ''}>Unspecified</option>
+                    <option value="COMPLETED" ${propObj?.policeVerificationStatus === 'COMPLETED' ? 'selected' : ''}>Completed</option>
+                    <option value="PENDING" ${propObj?.policeVerificationStatus === 'PENDING' ? 'selected' : ''}>Pending</option>
+                    <option value="REQUIRED" ${propObj?.policeVerificationStatus === 'REQUIRED' ? 'selected' : ''}>Required by Owner</option>
+                  </select>
+                </div>
+                <div class="field full">
+                  <label>Society NOC Status</label>
+                  <select class="select" name="societyNocStatus">
+                    <option value="" ${!propObj?.societyNocStatus ? 'selected' : ''}>Unspecified</option>
+                    <option value="OBTAINED" ${propObj?.societyNocStatus === 'OBTAINED' ? 'selected' : ''}>Obtained</option>
+                    <option value="PENDING" ${propObj?.societyNocStatus === 'PENDING' ? 'selected' : ''}>Pending</option>
+                    <option value="REQUIRED" ${propObj?.societyNocStatus === 'REQUIRED' ? 'selected' : ''}>Required before Move-in</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        ` : ''}
       </form>
       <div class="form-actions">
+        ${(propObj && isProCloserUser()) ? `<button type="button" class="button secondary" id="delete-property-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
         <button class="button secondary" id="cancel-property">Cancel</button>
         <button class="button primary" id="save-property">${propObj ? 'Save Changes' : 'Add Property'}</button>
       </div>`;
@@ -7297,8 +9155,11 @@ ${agencyBranding}
     const societyInput = drawer.querySelector('#prop-society-input');
     const locationInput = drawer.querySelector('#prop-location-input');
 
+    let titleManuallyEdited = Boolean(propObj && propObj.title);
+    titleInput.oninput = () => { titleManuallyEdited = true; };
+
     // Populate typeSelect based on category
-    const updateTypeOptions = () => {
+    const updateTypeOptions = (preserveExistingBhk = false) => {
       const isRes = catSelect.value === 'RESIDENTIAL';
       const types = isRes ? residentialTypes : commercialTypes;
 
@@ -7306,14 +9167,15 @@ ${agencyBranding}
         <option value="${tName}" ${(propObj?.propertyType === tName || currentType === tName) ? 'selected' : ''}>${tName}</option>
       `).join('');
 
-      // Auto update BHK if not customized
-      const selectedType = typeSelect.value;
-      const matched = types.find(t => t[0] === selectedType);
-      if (matched !== undefined) bhkInput.value = matched[1];
+      if (!preserveExistingBhk || propObj?.bhk === undefined || propObj?.bhk === null) {
+        const selectedType = typeSelect.value;
+        const matched = types.find(t => t[0] === selectedType);
+        if (matched !== undefined) bhkInput.value = matched[1];
+      }
     };
 
     catSelect.onchange = () => {
-      updateTypeOptions();
+      updateTypeOptions(false);
       autoSuggestTitle();
     };
 
@@ -7326,6 +9188,7 @@ ${agencyBranding}
     };
 
     const autoSuggestTitle = () => {
+      if (titleManuallyEdited && propObj) return;
       if (!titleInput.value || titleInput.value.includes('BHK') || titleInput.value.includes('Office') || titleInput.value.includes('Shop')) {
         const type = typeSelect.value.replace(' Luxury Apartment', '').replace(' Apartment', '');
         const society = societyInput.value || 'Prime Society';
@@ -7337,12 +9200,36 @@ ${agencyBranding}
     societyInput.oninput = autoSuggestTitle;
     locationInput.oninput = autoSuggestTitle;
 
-    updateTypeOptions();
+    updateTypeOptions(Boolean(propObj));
 
     const close = () => { backdrop.remove(); drawer.remove(); };
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-property')) drawer.querySelector('#cancel-property').onclick = close;
+
+    const delPropBtn = drawer.querySelector('#delete-property-btn');
+    if (delPropBtn && propObj) {
+      delPropBtn.onclick = async () => {
+        await deleteProRecord('properties', propObj.id);
+        showToast(`🗑 Property "${esc(propObj.title)}" deleted & synced.`, 'success');
+        close();
+        if (state.page === 'properties') propertiesView();
+        else render();
+      };
+    }
+
+    const listingTypeSelect = drawer.querySelector('select[name="listingType"]');
+    const saleSpecsBox = drawer.querySelector('#pro-sale-specs-box');
+    const rentSpecsBox = drawer.querySelector('#pro-rent-specs-box');
+    const syncProListingTypeUI = () => {
+      if (!listingTypeSelect || !saleSpecsBox || !rentSpecsBox) return;
+      const isRentMode = listingTypeSelect.value === 'RENT';
+      saleSpecsBox.style.display = isRentMode ? 'none' : 'block';
+      rentSpecsBox.style.display = isRentMode ? 'block' : 'none';
+    };
+    if (listingTypeSelect) {
+      listingTypeSelect.onchange = syncProListingTypeUI;
+    }
 
     if (drawer.querySelector('#save-property')) drawer.querySelector('#save-property').onclick = async () => {
       const f = new FormData(drawer.querySelector('#property-form'));
@@ -7388,8 +9275,16 @@ ${agencyBranding}
       const finalImages = currentImages.length ? currentImages : defaultImgSet;
       const finalFloorPlan = currentFloorPlan || propObj?.floorPlan || 'https://images.unsplash.com/photo-1600585154526-990dced4db0d?auto=format&fit=crop&w=800&q=80';
 
+      const isProProp = isProCloserUser();
+      const optNum = n => {
+        const v = f.get(n);
+        if (v === null || v === undefined || String(v).trim() === '') return null;
+        const parsed = Number(v);
+        return Number.isFinite(parsed) ? parsed : null;
+      };
       const payload = {
         id: propObj?.id || Date.now(),
+        _syncVersion: propObj?._syncVersion,
         title,
         society: f.get('society') || null,
         builderName: f.get('builderName') || null,
@@ -7406,12 +9301,31 @@ ${agencyBranding}
         parking: number('parking') ?? 0,
         furnishing: f.get('furnishing') || 'SEMI_FURNISHED',
         keyLocation: f.get('keyLocation') || '🔑 Office Key Board (Hook #4)',
-        ownerName: f.get('ownerName') || null,
-        ownerPhone: f.get('ownerPhone') || null,
+        ownerName: state.clientMode ? (propObj?.ownerName || null) : (f.get('ownerName') || null),
+        ownerPhone: state.clientMode ? (propObj?.ownerPhone || null) : (f.get('ownerPhone') || null),
         status: f.get('status') || 'AVAILABLE',
         amenities: (f.get('amenities') || '').split(',').map(x => x.trim()).filter(Boolean),
         images: finalImages,
-        floorPlan: finalFloorPlan
+        floorPlan: finalFloorPlan,
+        ...(isProProp ? {
+          sourceType: f.get('sourceType') || propObj?.sourceType || 'UNKNOWN',
+          sourceBrokerName: state.clientMode ? (propObj?.sourceBrokerName || '') : (f.get('sourceBrokerName') || ''),
+          sourceBrokerPhone: state.clientMode ? (propObj?.sourceBrokerPhone || '') : (f.get('sourceBrokerPhone') || ''),
+          originalListingSource: f.get('originalListingSource') || propObj?.originalListingSource || 'Direct Entry',
+          listingSource: f.get('originalListingSource') || propObj?.listingSource || 'Direct Entry',
+          rawText: propObj?.rawText || '',
+          reraCarpetArea: optNum('reraCarpetArea'),
+          floorNumber: optNum('floorNumber'),
+          totalFloors: optNum('totalFloors'),
+          parkingType: f.get('parkingType') || '',
+          metroLine4Proximity: f.get('metroLine4Proximity') || '',
+          tenantPreference: f.get('tenantPreference') || '',
+          depositAmount: optNum('depositAmount'),
+          lockInMonths: optNum('lockInMonths'),
+          policeVerificationStatus: f.get('policeVerificationStatus') || '',
+          societyNocStatus: f.get('societyNocStatus') || '',
+          updatedAt: new Date().toISOString()
+        } : {})
       };
 
       if (!state.properties || !state.properties.length) {
@@ -7432,6 +9346,9 @@ ${agencyBranding}
       }
 
       localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
+      if (isProProp && typeof pushProRecordToCloud === 'function') {
+        pushProRecordToCloud('properties', payload);
+      }
       showToast(`✓ Property "${esc(title)}" saved to active inventory!`, 'success');
 
       close();
@@ -7795,7 +9712,7 @@ Best regards,
             </div>
             <div class="field full">
               <label>Due Date & Time</label>
-              <input class="input" name="dueAt" type="datetime-local" required value="${fuObj?.dueAt ? fuObj.dueAt.slice(0, 16) : new Date(Date.now() + 3600000).toISOString().slice(0, 16)}" />
+              <input class="input" name="dueAt" type="datetime-local" required value="${fuObj?.dueAt ? toLocalDateTimeInputValue(fuObj.dueAt) : toLocalDateTimeInputValue(new Date(Date.now() + 3600000))}" />
             </div>
             <div class="field full">
               <label>Notes / Context</label>
@@ -7835,7 +9752,7 @@ Best regards,
       const title = (form.get('title') || '').trim();
       const type = form.get('type') || 'CALL';
       const priority = form.get('priority') || 'HIGH';
-      const dueAt = form.get('dueAt') || new Date().toISOString();
+      const dueAt = form.get('dueAt') || toLocalDateTimeInputValue();
       const notes = (form.get('notes') || '').trim();
       const propertyCategory = form.get('propertyCategory') || 'RESIDENTIAL';
 
@@ -7991,6 +9908,7 @@ Best regards,
           </div>
         </div>
         <div class="form-actions" style="margin-top:16px;">
+          ${(docObj && isProCloserUser()) ? `<button type="button" class="button secondary" id="delete-doc-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
           <button type="button" class="button secondary" id="cancel-doc-drawer">Cancel</button>
           <button type="submit" class="button primary" style="background:#2563eb;font-weight:700;">${docObj ? 'Update Document' : 'Save to Legal Vault'}</button>
         </div>
@@ -8003,6 +9921,16 @@ Best regards,
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-doc-drawer')) drawer.querySelector('#cancel-doc-drawer').onclick = close;
+    const delDocBtn = drawer.querySelector('#delete-doc-btn');
+    if (delDocBtn && docObj) {
+      delDocBtn.onclick = async () => {
+        await deleteProRecord('documents', docObj.id);
+        showToast(`🗑 Document "${esc(docObj.title)}" deleted & synced.`, 'success');
+        close();
+        if (state.page === 'documents') documentsView();
+        else render();
+      };
+    }
 
     const dropzone = drawer.querySelector('#doc-dropzone');
     const fileInput = drawer.querySelector('#doc-file-input');
@@ -8025,14 +9953,16 @@ Best regards,
 
         const newDoc = {
           id: docObj?.id || `doc-${Date.now()}`,
+          _syncVersion: docObj?._syncVersion,
           title: title,
           documentType: fd.get('documentType'),
           propertyId: fd.get('propertyId') || null,
           documentNumber: fd.get('documentNumber') || `DOC-${Date.now()}`,
           status: fd.get('status') || 'VERIFIED',
           notes: fd.get('notes') || '',
-          uploadedAt: docObj?.uploadedAt || new Date().toISOString().slice(0, 10),
-          fileUrl: docObj?.fileUrl || '#'
+          uploadedAt: docObj?.uploadedAt || toLocalDateInputValue(),
+          fileUrl: docObj?.fileUrl || '#',
+          updatedAt: new Date().toISOString()
         };
 
         if (!state.documents || !state.documents.length) {
@@ -8050,6 +9980,9 @@ Best regards,
         try {
           localStorage.setItem('brokerai.documents', JSON.stringify(state.documents));
         } catch(e) {}
+        if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+          pushProRecordToCloud('documents', newDoc);
+        }
 
         showToast(`✓ Document "${esc(title)}" saved to Legal Vault!`, 'success');
         close();
@@ -8083,18 +10016,18 @@ async function documentsView() {
 
       <!-- VAULT INTELLIGENCE KPIS -->
       <div class="cards" style="margin-bottom:20px;">
-        <article class="metric"><div class="metric-label">Verified Records</div><div class="metric-value" id="doc-stat-verified" style="color:#047857;">5 Verified</div><div class="metric-note">Legal & KYC records</div></article>
-        <article class="metric"><div class="metric-label">Compliance Health</div><div class="metric-value" id="doc-stat-health" style="color:#165dff;">100%</div><div class="metric-note">Audit-ready title & KYC</div></article>
-        <article class="metric"><div class="metric-label">Token Receipts</div><div class="metric-value" id="doc-stat-tokens">1 Issued</div><div class="metric-note">Digital booking trail</div></article>
+        <article class="metric"><div class="metric-label">Verified Records</div><div class="metric-value" id="doc-stat-verified" style="color:#047857;">0 Verified</div><div class="metric-note">Legal & KYC records</div></article>
+        <article class="metric"><div class="metric-label">Compliance Health</div><div class="metric-value" id="doc-stat-health" style="color:#165dff;">—</div><div class="metric-note">Audit-ready title & KYC</div></article>
+        <article class="metric"><div class="metric-label">Token Receipts</div><div class="metric-value" id="doc-stat-tokens">0 Issued</div><div class="metric-note">Digital booking trail</div></article>
         <article class="metric"><div class="metric-label">Pending Verification</div><div class="metric-value" id="doc-stat-pending">0 Pending</div><div class="metric-note">Action required</div></article>
       </div>
 
       <!-- CATEGORY FILTER TABS -->
       <div class="filter-tabs" id="doc-category-tabs">
-        <button class="filter-tab ${state.docsCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Documents (5)</button>
-        <button class="filter-tab ${state.docsCategory === 'PROPERTY_LEGAL' ? 'active' : ''}" data-cat="PROPERTY_LEGAL">🏢 Property Legal & Title (2)</button>
-        <button class="filter-tab ${state.docsCategory === 'CLIENT_KYC' ? 'active' : ''}" data-cat="CLIENT_KYC">👤 Client KYC & Loan (2)</button>
-        <button class="filter-tab ${state.docsCategory === 'DEAL_PAPERWORK' ? 'active' : ''}" data-cat="DEAL_PAPERWORK">🧾 Deal Paperwork & Tokens (1)</button>
+        <button class="filter-tab ${state.docsCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Documents (0)</button>
+        <button class="filter-tab ${state.docsCategory === 'PROPERTY_LEGAL' ? 'active' : ''}" data-cat="PROPERTY_LEGAL">🏢 Property Legal & Title (0)</button>
+        <button class="filter-tab ${state.docsCategory === 'CLIENT_KYC' ? 'active' : ''}" data-cat="CLIENT_KYC">👤 Client KYC & Loan (0)</button>
+        <button class="filter-tab ${state.docsCategory === 'DEAL_PAPERWORK' ? 'active' : ''}" data-cat="DEAL_PAPERWORK">🧾 Deal Paperwork & Tokens (0)</button>
       </div>
 
       <div class="filters">
@@ -8153,6 +10086,31 @@ async function documentsView() {
         ? state.documents
         : getStoredDocuments();
       state.documents = list;
+
+      const verifiedCount = list.filter(d => d.status === 'VERIFIED').length;
+      const pendingCount = list.filter(d => d.status === 'PENDING').length;
+      const tokenCount = list.filter(d => d.category === 'DEAL_PAPERWORK' || d.documentType === 'TOKEN_RECEIPT').length;
+      const healthPct = list.length ? `${Math.round((verifiedCount / list.length) * 100)}%` : '0%';
+      const propLegalCount = list.filter(d => d.category === 'PROPERTY_LEGAL').length;
+      const clientKycCount = list.filter(d => d.category === 'CLIENT_KYC').length;
+
+      const elVer = document.querySelector('#doc-stat-verified');
+      const elHealth = document.querySelector('#doc-stat-health');
+      const elTok = document.querySelector('#doc-stat-tokens');
+      const elPend = document.querySelector('#doc-stat-pending');
+      if (elVer) elVer.textContent = `${verifiedCount} Verified`;
+      if (elHealth) elHealth.textContent = healthPct;
+      if (elTok) elTok.textContent = `${tokenCount} Issued`;
+      if (elPend) elPend.textContent = `${pendingCount} Pending`;
+
+      const tabAll = document.querySelector('#doc-category-tabs [data-cat="ALL"]');
+      const tabLegal = document.querySelector('#doc-category-tabs [data-cat="PROPERTY_LEGAL"]');
+      const tabKyc = document.querySelector('#doc-category-tabs [data-cat="CLIENT_KYC"]');
+      const tabDeal = document.querySelector('#doc-category-tabs [data-cat="DEAL_PAPERWORK"]');
+      if (tabAll) tabAll.textContent = `All Documents (${list.length})`;
+      if (tabLegal) tabLegal.textContent = `🏢 Property Legal & Title (${propLegalCount})`;
+      if (tabKyc) tabKyc.textContent = `👤 Client KYC & Loan (${clientKycCount})`;
+      if (tabDeal) tabDeal.textContent = `🧾 Deal Paperwork & Tokens (${tokenCount})`;
 
       const q = (searchInput?.value || '').toLowerCase();
       const status = statusFilter?.value || '';
@@ -8323,8 +10281,10 @@ async function documentsView() {
         btn.onclick = () => {
           const docId = btn.dataset.docKycWa;
           const doc = list.find(x => String(x.id) === String(docId));
-          const lead = demoLeads.find(l => l.name === doc?.leadName) || demoLeads[0];
-          copyWhatsAppKycPrompt(lead);
+          const leadsPool = (state.leads && state.leads.length) ? state.leads : (state.demo && typeof demoLeads !== 'undefined' ? demoLeads : []);
+          const lead = leadsPool.find(l => l.name === doc?.leadName) || leadsPool[0];
+          if (lead) copyWhatsAppKycPrompt(lead);
+          else showToast('Add a client lead first to generate a WhatsApp KYC prompt.', 'info');
         };
       });
 
@@ -8430,16 +10390,27 @@ Best regards,
         </div>
       </div>
 
-      <!-- 4 TOP KPI CARDS -->
+      ${(() => {
+        const liveLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
+        const liveDeals = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
+        const liveComms = (state.commissions && state.commissions.length) ? state.commissions : getStoredCommissions();
+        const closedDeals = liveDeals.filter(d => String(d.stage || '').toUpperCase().includes('CLOSED') || String(d.stage || '').toUpperCase() === 'WON');
+        const realizedBrok = liveComms.filter(c => c.status === 'RECEIVED').reduce((s, c) => s + (Number(c.grossBrokerage) || 0), 0);
+        const totalExpectedBrok = liveComms.reduce((s, c) => s + (Number(c.grossBrokerage) || 0), 0)
+          || liveDeals.reduce((s, d) => s + (Number(d.expectedBrokerage) || 0), 0);
+        const convRate = liveLeads.length ? ((closedDeals.length / liveLeads.length) * 100).toFixed(1) : '0.0';
+        const isPro = isProCloserUser();
+        return `
+      <!-- 4 TOP KPI CARDS (LIVE WORKSPACE METRICS) -->
       <div class="apple-kpi-grid">
         <div class="apple-kpi-card">
           <div class="apple-kpi-top">
-            <span class="apple-kpi-label">TOTAL REVENUE</span>
+            <span class="apple-kpi-label">${isPro ? 'REALIZED BROKERAGE' : 'REALIZED REVENUE'}</span>
             <div class="apple-kpi-icon green">💰</div>
           </div>
           <div>
-            <div class="apple-kpi-val">₹14,80,000</div>
-            <div class="apple-kpi-trend up">↗ +18% from last month</div>
+            <div class="apple-kpi-val">₹${realizedBrok.toLocaleString('en-IN')}</div>
+            <div class="apple-kpi-trend ${totalExpectedBrok ? 'up' : 'neutral'}">Pipeline total: ₹${totalExpectedBrok.toLocaleString('en-IN')}</div>
           </div>
         </div>
 
@@ -8449,19 +10420,19 @@ Best regards,
             <div class="apple-kpi-icon blue">🏆</div>
           </div>
           <div>
-            <div class="apple-kpi-val">8 Deals</div>
-            <div class="apple-kpi-trend up">↗ +2 this month</div>
+            <div class="apple-kpi-val">${closedDeals.length} Deals</div>
+            <div class="apple-kpi-trend ${liveDeals.length ? 'up' : 'neutral'}">${liveDeals.length} active pipeline deals</div>
           </div>
         </div>
 
         <div class="apple-kpi-card">
           <div class="apple-kpi-top">
-            <span class="apple-kpi-label">AVG. DEAL CYCLE</span>
+            <span class="apple-kpi-label">ACTIVE LEADS</span>
             <div class="apple-kpi-icon orange">⚡</div>
           </div>
           <div>
-            <div class="apple-kpi-val">14 Days</div>
-            <div class="apple-kpi-trend up">↘ 3 days faster</div>
+            <div class="apple-kpi-val">${liveLeads.length} Leads</div>
+            <div class="apple-kpi-trend ${liveLeads.length ? 'up' : 'neutral'}">${isPro ? 'Live Pro Closer CRM' : 'Live Workspace CRM'}</div>
           </div>
         </div>
 
@@ -8471,19 +10442,66 @@ Best regards,
             <div class="apple-kpi-icon purple">🎯</div>
           </div>
           <div>
-            <div class="apple-kpi-val">33.3%</div>
-            <div class="apple-kpi-trend up">↗ +5.2% improvement</div>
+            <div class="apple-kpi-val">${convRate}%</div>
+            <div class="apple-kpi-trend ${Number(convRate) > 0 ? 'up' : 'neutral'}">Closed vs total leads</div>
           </div>
         </div>
-      </div>
+      </div>`;
+      })()}
 
+      ${(() => {
+        const chartLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
+        const chartDeals = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
+        const now = new Date();
+        const monthShort = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+        const buckets = [];
+        for (let i = 5; i >= 0; i--) {
+          const dt = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          buckets.push({ yr: dt.getFullYear(), mo: dt.getMonth(), label: monthShort[dt.getMonth()], count: 0 });
+        }
+        [...chartLeads, ...chartDeals].forEach(item => {
+          const rawDt = item?.createdAt || item?.updatedAt || item?.targetCloseDate;
+          const dt = rawDt ? new Date(rawDt) : now;
+          const y = isNaN(dt.getTime()) ? now.getFullYear() : dt.getFullYear();
+          const m = isNaN(dt.getTime()) ? now.getMonth() : dt.getMonth();
+          const b = buckets.find(bk => bk.yr === y && bk.mo === m);
+          if (b) b.count += 1;
+        });
+        const maxCnt = Math.max(1, ...buckets.map(b => b.count));
+        const hasActivity = buckets.some(b => b.count > 0);
+        const xs = [50, 135, 220, 300, 380, 470];
+        const pts = buckets.map((b, i) => ({ x: xs[i], y: hasActivity ? Math.round(180 - (b.count / maxCnt) * 145) : 180, label: b.label }));
+        const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ');
+        const areaPath = `${linePath} L 470 180 L 50 180 Z`;
+
+        const totalSrc = chartLeads.length;
+        let waCnt = 0, refCnt = 0, dirCnt = 0, portCnt = 0;
+        chartLeads.forEach(l => {
+          const src = String(l?.source || '').toLowerCase();
+          if (src.includes('whatsapp')) waCnt++;
+          else if (src.includes('ref')) refCnt++;
+          else if (src.includes('portal') || src.includes('99acres') || src.includes('magicbricks') || src.includes('housing') || src.includes('nobroker')) portCnt++;
+          else dirCnt++;
+        });
+        const pct = c => (totalSrc ? Math.round((c / totalSrc) * 100) : 0);
+        const circ = 345.5;
+        const waLen = totalSrc ? (waCnt / totalSrc) * circ : 0;
+        const refLen = totalSrc ? (refCnt / totalSrc) * circ : 0;
+        const dirLen = totalSrc ? (dirCnt / totalSrc) * circ : 0;
+        const portLen = totalSrc ? (portCnt / totalSrc) * circ : 0;
+        const waOff = 0;
+        const refOff = -waLen;
+        const dirOff = -(waLen + refLen);
+        const portOff = -(waLen + refLen + dirLen);
+
+        return `
       <!-- CHARTS 2-COLUMN GRID -->
       <div class="apple-dash-grid">
         <!-- CHART 1: LEADS & REVENUE TREND -->
         <div class="apple-chart-card">
           <div class="apple-card-head">
-            <h2 class="apple-chart-title" style="margin:0;">Leads & Revenue Trend (2024)</h2>
-            <span style="font-size:12px;color:#64748b;font-weight:600;">Monthly Inquiries vs Closures</span>
+            <h2 class="apple-chart-title" style="margin:0;">Leads & Deals Trend (${now.getFullYear()})</h2>
+            <span style="font-size:12px;color:#64748b;font-weight:600;">${hasActivity ? 'Live Monthly Activity' : 'No records yet'}</span>
           </div>
           <div style="padding:10px 0;">
             <svg viewBox="0 0 500 220" style="width:100%;height:220px;overflow:visible;">
@@ -8498,27 +10516,16 @@ Best regards,
               <line x1="30" y1="130" x2="480" y2="130" stroke="#f1f5f9" stroke-width="1" />
               <line x1="30" y1="180" x2="480" y2="180" stroke="#f1f5f9" stroke-width="1" />
 
-              <text x="5" y="34" font-size="10" fill="#94a3b8">30</text>
-              <text x="5" y="84" font-size="10" fill="#94a3b8">20</text>
-              <text x="5" y="134" font-size="10" fill="#94a3b8">10</text>
+              <text x="5" y="34" font-size="10" fill="#94a3b8">${hasActivity ? maxCnt : 0}</text>
               <text x="5" y="184" font-size="10" fill="#94a3b8">0</text>
 
-              <path d="M 50 150 C 120 130, 160 90, 220 100 C 280 110, 320 60, 380 50 C 420 45, 450 35, 470 30 L 470 180 L 50 180 Z" fill="url(#appleChartGrad)" />
-              <path d="M 50 150 C 120 130, 160 90, 220 100 C 280 110, 320 60, 380 50 C 420 45, 450 35, 470 30" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" />
+              <path d="${areaPath}" fill="url(#appleChartGrad)" />
+              <path d="${linePath}" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" />
 
-              <circle cx="50" cy="150" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="3"/>
-              <circle cx="135" cy="118" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="3"/>
-              <circle cx="220" cy="100" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="3"/>
-              <circle cx="300" cy="85" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="3"/>
-              <circle cx="380" cy="50" r="4.5" fill="#ffffff" stroke="#2563eb" stroke-width="3"/>
-              <circle cx="470" cy="30" r="5" fill="#2563eb" stroke="#ffffff" stroke-width="2"/>
-
-              <text x="42" y="202" font-size="11" font-weight="600" fill="#64748b">May</text>
-              <text x="127" y="202" font-size="11" font-weight="600" fill="#64748b">Jun</text>
-              <text x="212" y="202" font-size="11" font-weight="600" fill="#64748b">Jul</text>
-              <text x="292" y="202" font-size="11" font-weight="600" fill="#64748b">Aug</text>
-              <text x="372" y="202" font-size="11" font-weight="600" fill="#64748b">Sep</text>
-              <text x="460" y="202" font-size="11" font-weight="700" fill="#2563eb">Oct</text>
+              ${pts.map((p, i) => `
+                <circle cx="${p.x}" cy="${p.y}" r="${i === pts.length - 1 ? 5 : 4.5}" fill="${i === pts.length - 1 ? '#2563eb' : '#ffffff'}" stroke="${i === pts.length - 1 ? '#ffffff' : '#2563eb'}" stroke-width="${i === pts.length - 1 ? 2 : 3}"/>
+                <text x="${p.x - 10}" y="202" font-size="11" font-weight="${i === pts.length - 1 ? 700 : 600}" fill="${i === pts.length - 1 ? '#2563eb' : '#64748b'}">${esc(p.label)}</text>
+              `).join('')}
             </svg>
           </div>
         </div>
@@ -8527,16 +10534,18 @@ Best regards,
         <div class="apple-chart-card">
           <div class="apple-card-head">
             <h2 class="apple-chart-title" style="margin:0;">Lead Sources Breakdown</h2>
-            <span style="font-size:12px;color:#64748b;font-weight:600;">Total 24 Inquiries</span>
+            <span style="font-size:12px;color:#64748b;font-weight:600;">Total ${totalSrc} Inquiries</span>
           </div>
           <div style="display:flex;align-items:center;justify-content:space-around;padding:10px 0;flex-wrap:wrap;gap:16px;">
             <svg viewBox="0 0 160 160" style="width:140px;height:140px;">
               <circle cx="80" cy="80" r="55" fill="none" stroke="#edf2f7" stroke-width="24"/>
-              <circle cx="80" cy="80" r="55" fill="none" stroke="#2563eb" stroke-width="24" stroke-dasharray="155.5 345.5" stroke-dashoffset="86" />
-              <circle cx="80" cy="80" r="55" fill="none" stroke="#10b981" stroke-width="24" stroke-dasharray="103.6 345.5" stroke-dashoffset="276" />
-              <circle cx="80" cy="80" r="55" fill="none" stroke="#8b5cf6" stroke-width="24" stroke-dasharray="51.8 345.5" stroke-dashoffset="172" />
-              <circle cx="80" cy="80" r="55" fill="none" stroke="#f59e0b" stroke-width="24" stroke-dasharray="34.5 345.5" stroke-dashoffset="120" />
-              <text x="80" y="77" text-anchor="middle" font-size="17" font-weight="800" fill="#0f172a">24</text>
+              ${totalSrc ? `
+                <circle cx="80" cy="80" r="55" fill="none" stroke="#2563eb" stroke-width="24" stroke-dasharray="${waLen.toFixed(1)} ${circ}" stroke-dashoffset="${waOff.toFixed(1)}" transform="rotate(-90 80 80)" />
+                <circle cx="80" cy="80" r="55" fill="none" stroke="#10b981" stroke-width="24" stroke-dasharray="${refLen.toFixed(1)} ${circ}" stroke-dashoffset="${refOff.toFixed(1)}" transform="rotate(-90 80 80)" />
+                <circle cx="80" cy="80" r="55" fill="none" stroke="#8b5cf6" stroke-width="24" stroke-dasharray="${dirLen.toFixed(1)} ${circ}" stroke-dashoffset="${dirOff.toFixed(1)}" transform="rotate(-90 80 80)" />
+                <circle cx="80" cy="80" r="55" fill="none" stroke="#f59e0b" stroke-width="24" stroke-dasharray="${portLen.toFixed(1)} ${circ}" stroke-dashoffset="${portOff.toFixed(1)}" transform="rotate(-90 80 80)" />
+              ` : ''}
+              <text x="80" y="77" text-anchor="middle" font-size="17" font-weight="800" fill="#0f172a">${totalSrc}</text>
               <text x="80" y="93" text-anchor="middle" font-size="10" font-weight="600" fill="#64748b">LEADS</text>
             </svg>
 
@@ -8544,27 +10553,55 @@ Best regards,
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="width:10px;height:10px;border-radius:3px;background:#2563eb;"></span>
                 <span style="color:#0f172a;font-weight:600;">WhatsApp Groups</span>
-                <span style="color:#64748b;margin-left:auto;font-weight:700;">45%</span>
+                <span style="color:#64748b;margin-left:auto;font-weight:700;">${pct(waCnt)}%</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="width:10px;height:10px;border-radius:3px;background:#10b981;"></span>
                 <span style="color:#0f172a;font-weight:600;">Referrals & Network</span>
-                <span style="color:#64748b;margin-left:auto;font-weight:700;">30%</span>
+                <span style="color:#64748b;margin-left:auto;font-weight:700;">${pct(refCnt)}%</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="width:10px;height:10px;border-radius:3px;background:#8b5cf6;"></span>
                 <span style="color:#0f172a;font-weight:600;">Direct Inquiries</span>
-                <span style="color:#64748b;margin-left:auto;font-weight:700;">15%</span>
+                <span style="color:#64748b;margin-left:auto;font-weight:700;">${pct(dirCnt)}%</span>
               </div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="width:10px;height:10px;border-radius:3px;background:#f59e0b;"></span>
                 <span style="color:#0f172a;font-weight:600;">Property Portals</span>
-                <span style="color:#64748b;margin-left:auto;font-weight:700;">10%</span>
+                <span style="color:#64748b;margin-left:auto;font-weight:700;">${pct(portCnt)}%</span>
               </div>
             </div>
           </div>
         </div>
-      </div>
+      </div>`;
+      })()}
+      ${isProCloserUser() ? `
+        <div class="apple-chart-card" style="margin-top:20px;">
+          <div class="apple-card-head">
+            <h2 class="apple-chart-title" style="margin:0;">🏆 Team Leaderboard (Pro Closer · 2 Seats)</h2>
+            <a href="#/team" class="link-button" style="font-size:12px;">Manage Seats →</a>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>Rank</th><th>Member & Seat</th><th>Active Leads</th><th>Closed Deals</th><th>Volume</th><th>Brokerage Earned</th></tr>
+              </thead>
+              <tbody>
+                ${buildProTeamLeaderboardRows().map((row, idx) => `
+                  <tr>
+                    <td><strong>#${idx + 1}</strong></td>
+                    <td><strong>${esc(row.name)}</strong> <span class="badge info" style="font-size:10px;">${esc(row.seatLabel)}</span></td>
+                    <td>${row.activeLeads}</td>
+                    <td><strong>${row.dealsClosed}</strong></td>
+                    <td style="color:#059669;font-weight:750;">₹${row.volumeCr.toFixed(2)} Cr</td>
+                    <td style="color:#165dff;font-weight:750;">₹${row.brokerageTotal.toLocaleString('en-IN')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ''}
     `);
     bindShell();
 
@@ -8573,8 +10610,8 @@ Best regards,
   }
 
   async function assistantView(initialPrompt = null) {
-    const leadsList = (state.leads && state.leads.length) ? state.leads : demoLeads;
-    let selectedLead = leadsList[0] || demoLeads[0];
+    const leadsList = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
+    let selectedLead = leadsList[0] || null;
 
     app.innerHTML = layout(`
       <!-- HEADER -->
@@ -8596,7 +10633,7 @@ Best regards,
             </div>
           </div>
           <div class="apple-msg-list" id="apple-msg-list-container">
-            ${leadsList.map((l, idx) => {
+            ${leadsList.length ? leadsList.map((l, idx) => {
               const init = initials(l.name);
               const isActive = idx === 0;
               const lastMsg = idx === 0 ? "Sounds great, will reach by 10:30 AM!" : (idx === 1 ? "Please send the brochure for 4 BHK." : "Is the price negotiable?");
@@ -8614,7 +10651,7 @@ Best regards,
                   </div>
                 </div>
               `;
-            }).join('')}
+            }).join('') : '<div style="padding:20px;text-align:center;color:#94a3b8;font-size:12.5px;">No client conversations yet. Add a buyer lead to start messaging.</div>'}
           </div>
         </div>
 
@@ -8623,10 +10660,10 @@ Best regards,
           <!-- CHAT HEADER -->
           <div class="apple-chat-header">
             <div style="display:flex;align-items:center;gap:12px;">
-              <div class="deal-opp-avatar" id="active-chat-avatar" style="width:38px;height:38px;font-size:13px;">RS</div>
+              <div class="deal-opp-avatar" id="active-chat-avatar" style="width:38px;height:38px;font-size:13px;">${selectedLead ? initials(selectedLead.name) : 'AI'}</div>
               <div>
-                <strong style="font-size:14px;color:#0f172a;" id="active-chat-name">${esc(selectedLead.name)}</strong>
-                <div style="font-size:12px;color:#64748b;" id="active-chat-phone">${esc(selectedLead.phone || '+91 98765 43210')} · <span class="apple-badge active" style="font-size:10px;padding:1px 5px;">Active Buyer</span></div>
+                <strong style="font-size:14px;color:#0f172a;" id="active-chat-name">${esc(selectedLead?.name || 'No Client Selected')}</strong>
+                <div style="font-size:12px;color:#64748b;" id="active-chat-phone">${esc(selectedLead?.phone || '—')} · <span class="apple-badge active" style="font-size:10px;padding:1px 5px;">${selectedLead ? 'Active Buyer' : 'Standby'}</span></div>
               </div>
             </div>
             <div style="display:flex;gap:8px;">
@@ -8638,20 +10675,26 @@ Best regards,
 
           <!-- CHAT BODY STREAM -->
           <div class="apple-chat-body" id="apple-chat-body">
-            <div class="chat-bubble inbound">
-              Hello Mohak, I'm interested in the 3 BHK unit at Oberoi Sky City. Can we schedule a site visit today?
-              <div style="font-size:10px;color:#94a3b8;margin-top:4px;text-align:right;">10:00 AM</div>
-            </div>
-
-            <div class="chat-bubble outbound">
-              Namaste Rohit ji! Yes absolutely, I have arranged the keys with society security for 10:30 AM today. Looking forward to meeting you there!
-              <div style="font-size:10px;color:rgba(255,255,255,0.8);margin-top:4px;text-align:right;">10:08 AM · Sent</div>
-            </div>
-
-            <div class="chat-bubble inbound">
-              Sounds great, will reach by 10:30 AM!
-              <div style="font-size:10px;color:#94a3b8;margin-top:4px;text-align:right;">10:15 AM</div>
-            </div>
+            ${state.demo ? `
+              <div class="chat-bubble inbound">
+                Hello Mohak, I'm interested in the 3 BHK unit at Oberoi Sky City. Can we schedule a site visit today?
+                <div style="font-size:10px;color:#94a3b8;margin-top:4px;text-align:right;">10:00 AM</div>
+              </div>
+              <div class="chat-bubble outbound">
+                Namaste Rohit ji! Yes absolutely, I have arranged the keys with society security for 10:30 AM today. Looking forward to meeting you there!
+                <div style="font-size:10px;color:rgba(255,255,255,0.8);margin-top:4px;text-align:right;">10:08 AM · Sent</div>
+              </div>
+              <div class="chat-bubble inbound">
+                Sounds great, will reach by 10:30 AM!
+                <div style="font-size:10px;color:#94a3b8;margin-top:4px;text-align:right;">10:15 AM</div>
+              </div>
+            ` : `
+              <div style="padding:28px 18px;text-align:center;color:#64748b;font-size:13px;">
+                ${selectedLead
+                  ? `Ready to message <strong>${esc(selectedLead.name)}</strong>. Type a quick client update below or click <strong>✦ WhatsApp Parser</strong> to extract a forwarded listing/inquiry.`
+                  : 'No active client conversations yet. Add a buyer lead or click <strong>✦ WhatsApp Parser</strong> below to parse an inquiry.'}
+              </div>
+            `}
           </div>
 
           <!-- CHAT FOOTER -->
@@ -8716,11 +10759,14 @@ Best regards,
     if (callBtn) callBtn.onclick = () => window.open('tel:+919876543210', '_self');
 
     const leadInfoBtn = document.querySelector('#chat-lead-info-btn');
-    if (leadInfoBtn) leadInfoBtn.onclick = () => leadDrawer(selectedLead.id || 101);
+    if (leadInfoBtn) leadInfoBtn.onclick = () => {
+      if (selectedLead?.id) leadDrawer(selectedLead.id);
+      else showToast('Add a client lead first.', 'info');
+    };
 
     const shareBrochureBtn = document.querySelector('#chat-share-brochure-btn');
     if (shareBrochureBtn) shareBrochureBtn.onclick = () => {
-      const prop = (state.properties && state.properties.length ? state.properties : demoProperties)[0];
+      const prop = ((state.properties && state.properties.length) ? state.properties : getStoredProperties())[0];
       whatsAppDispatcherModal(prop, selectedLead);
     };
 
@@ -8729,9 +10775,10 @@ Best regards,
         document.querySelectorAll('.apple-msg-item').forEach(x => x.classList.remove('active'));
         item.classList.add('active');
         const idx = Number(item.dataset.leadIdx);
-        selectedLead = leadsList[idx] || demoLeads[0];
+        selectedLead = leadsList[idx] || null;
+        if (!selectedLead) return;
         document.querySelector('#active-chat-name').textContent = selectedLead.name;
-        document.querySelector('#active-chat-phone').innerHTML = `${esc(selectedLead.phone || '+91 98201 23456')} · <span class="apple-badge active" style="font-size:10px;padding:1px 5px;">Active Buyer</span>`;
+        document.querySelector('#active-chat-phone').innerHTML = `${esc(selectedLead.phone || '—')} · <span class="apple-badge active" style="font-size:10px;padding:1px 5px;">Active Buyer</span>`;
         document.querySelector('#active-chat-avatar').textContent = initials(selectedLead.name);
       };
     });
@@ -8873,8 +10920,8 @@ Best regards,
     if (!state.matchingThreshold) state.matchingThreshold = 'ALL';
     if (!state.matchingViewMode) state.matchingViewMode = 'CARDS';
 
-    const allLeads = (state.leads && state.leads.length) ? state.leads : (typeof demoLeads !== 'undefined' ? demoLeads : getStoredLeads());
-    const allProps = (state.properties && state.properties.length) ? state.properties : (typeof demoProperties !== 'undefined' ? demoProperties : getStoredProperties());
+    const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
+    const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
 
     state.leads = allLeads;
     state.properties = allProps;
@@ -9352,9 +11399,11 @@ Best regards,
     let list = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
     state.deals = list;
 
-    const totalDeals = list.length || 5;
-    const totalPipelineVal = list.reduce((acc, d) => acc + (d.agreedPrice || 0), 0) || 32000000;
-    const totalBrokerage = list.reduce((acc, d) => acc + (d.expectedBrokerage || 0), 0) || 640000;
+    const totalDeals = list.length;
+    const totalPipelineVal = list.reduce((acc, d) => acc + (Number(d.agreedPrice) || 0), 0);
+    const totalBrokerage = list.reduce((acc, d) => acc + (Number(d.expectedBrokerage) || 0), 0);
+    const totalTokensBlocked = list.reduce((acc, d) => acc + (Number(d.tokenAmount) || 0), 0);
+    const closingDealsCount = list.filter(d => d.stage !== 'REGISTRATION_CLOSED').length;
 
     app.innerHTML = layout(`
       <!-- HEADER -->
@@ -9378,8 +11427,8 @@ Best regards,
             <div class="apple-kpi-icon blue">${svgIcon('deals', 16)}</div>
           </div>
           <div>
-            <div class="apple-kpi-val">${formatPrice(totalPipelineVal, 'SALE')}</div>
-            <div class="apple-kpi-trend up">Across ${totalDeals} active transactions</div>
+            <div class="apple-kpi-val">${totalPipelineVal ? formatPrice(totalPipelineVal, 'SALE') : '₹0'}</div>
+            <div class="apple-kpi-trend ${totalDeals ? 'up' : 'neutral'}">Across ${totalDeals} active transactions</div>
           </div>
         </div>
 
@@ -9389,8 +11438,8 @@ Best regards,
             <div class="apple-kpi-icon green">💰</div>
           </div>
           <div>
-            <div class="apple-kpi-val">${formatPrice(totalBrokerage, 'SALE')}</div>
-            <div class="apple-kpi-trend up">Avg 2.0% commission</div>
+            <div class="apple-kpi-val">${totalBrokerage ? formatPrice(totalBrokerage, 'SALE') : '₹0'}</div>
+            <div class="apple-kpi-trend ${totalDeals ? 'up' : 'neutral'}">${totalDeals ? 'Avg 2.0% commission' : 'Add a deal to project brokerage'}</div>
           </div>
         </div>
 
@@ -9400,8 +11449,8 @@ Best regards,
             <div class="apple-kpi-icon orange">🧾</div>
           </div>
           <div>
-            <div class="apple-kpi-val">₹5,00,000</div>
-            <div class="apple-kpi-trend neutral">Verified in escrow</div>
+            <div class="apple-kpi-val">${totalTokensBlocked ? formatPrice(totalTokensBlocked, 'SALE') : '₹0'}</div>
+            <div class="apple-kpi-trend neutral">Recorded across pipeline</div>
           </div>
         </div>
 
@@ -9411,8 +11460,8 @@ Best regards,
             <div class="apple-kpi-icon purple">🎯</div>
           </div>
           <div>
-            <div class="apple-kpi-val">3 Deals</div>
-            <div class="apple-kpi-trend up">Slated this month</div>
+            <div class="apple-kpi-val">${closingDealsCount} Deals</div>
+            <div class="apple-kpi-trend ${closingDealsCount ? 'up' : 'neutral'}">${closingDealsCount ? 'Active closing pipeline' : 'No deals pending close'}</div>
           </div>
         </div>
       </div>
@@ -9482,20 +11531,26 @@ Best regards,
         const stageClass = d.stage === 'TOKEN_DEPOSIT' ? 'token' : (d.stage === 'LEGAL_AND_LOAN' ? 'legal' : 'active');
         const priceStr = formatPrice(d.agreedPrice, d.listingType || 'SALE');
         const brokStr = formatPrice(d.expectedBrokerage || (d.agreedPrice * 0.02), 'SALE');
+        const isProDeal = isProCloserUser();
+        const chkState = isProDeal ? normalizeThaneChecklist(d.registrationChecklist) : null;
+        const chkDone = chkState ? THANE_REG_CHECKLIST_ITEMS.filter(it => !!chkState[it.key]).length : 0;
+        const tdsCheck = (isProDeal && d.listingType !== 'RENT') ? computeProTds194IAInfo(d.agreedPrice) : null;
 
         return `
           <tr>
             <td>
               <div style="font-weight:700;color:#0f172a;">${esc(d.propertyTitle || 'Oberoi Sky City, 3 BHK')}</div>
               <div style="font-size:12px;color:#64748b;">${esc(d.propertyLocation || 'Thane')}</div>
+              ${tdsCheck?.applicable ? `<div style="font-size:10.5px;color:#b45309;font-weight:750;margin-top:2px;">⚠️ 1% TDS (Sec 194-IA): ~₹${tdsCheck.tdsAmount.toLocaleString('en-IN')} · Form 26QB</div>` : ''}
             </td>
             <td style="font-weight:600;color:#334155;">${esc(d.leadName || 'Rohit Sharma')}</td>
             <td style="font-weight:750;color:#0f172a;">${priceStr}</td>
             <td style="font-weight:700;color:#16a34a;">${brokStr}</td>
             <td>
               <span class="apple-badge ${stageClass}">● ${stageLabel}</span>
+              ${isProDeal ? `<div><button type="button" class="link-button" data-checklist-deal="${d.id}" style="font-size:10.5px;margin-top:3px;color:${chkDone === 5 ? '#047857' : '#1d4ed8'};font-weight:700;">📋 Thane Docs ${chkDone}/5</button></div>` : ''}
             </td>
-            <td style="color:#64748b;font-size:12.5px;">15 Nov 2024</td>
+            <td style="color:#64748b;font-size:12.5px;">${d.targetCloseDate ? esc(formatDate(d.targetCloseDate)) : (d.createdAt ? esc(formatDate(d.createdAt)) : '—')}</td>
             <td style="text-align:right;">
               <div style="display:inline-flex;gap:6px;">
                 <button class="btn-apple-call" data-receipt-deal="${d.id}" title="Token Receipt">🧾 Receipt</button>
@@ -9506,6 +11561,13 @@ Best regards,
           </tr>
         `;
       }).join('');
+
+      tbody.querySelectorAll('[data-checklist-deal]').forEach(b => {
+        b.onclick = () => {
+          const dealRec = currentList.find(x => String(x.id) === String(b.dataset.checklistDeal));
+          if (dealRec && typeof thaneChecklistModal === 'function') thaneChecklistModal(dealRec);
+        };
+      });
 
       tbody.querySelectorAll('[data-receipt-deal]').forEach(b => {
         b.onclick = () => tokenReceiptModal();
@@ -9552,6 +11614,138 @@ Best regards,
     navigator.clipboard.writeText(text).then(() => {
       showToast(`Formatted Deal Progress Update for ${deal.leadName} copied to clipboard!\n\nYou can now paste it directly into WhatsApp.`, 'success');
     }).catch(() => prompt("Copy Deal Update:", text));
+  }
+
+  const THANE_REG_CHECKLIST_ITEMS = [
+    { key: 'indexII', label: 'Index II (Latest Certified Copy)' },
+    { key: 'ocCc', label: 'OC / CC (Occupancy / Commencement Certificate)' },
+    { key: 'shareCertificate', label: 'Society Share Certificate (Original & Endorsements)' },
+    { key: 'societyNoc', label: 'Society Transfer NOC' },
+    { key: 'stampDutyChallan', label: 'Stamp Duty Challan (GRAS e-SBTR)' }
+  ];
+
+  function normalizeThaneChecklist(raw = null) {
+    const base = {
+      indexII: false,
+      ocCc: false,
+      shareCertificate: false,
+      societyNoc: false,
+      stampDutyChallan: false
+    };
+    if (raw && typeof raw === 'object') {
+      THANE_REG_CHECKLIST_ITEMS.forEach(it => {
+        base[it.key] = !!raw[it.key];
+      });
+    }
+    return base;
+  }
+
+  function computeProTds194IAInfo(consideration, stampDutyValue = null) {
+    const price = Number(consideration) || 0;
+    const sdv = (stampDutyValue !== null && stampDutyValue !== '' && Number(stampDutyValue) > 0) ? Number(stampDutyValue) : price;
+    const taxBasis = Math.max(price, sdv);
+    const applicable = taxBasis >= 5000000;
+    const tdsAmount = applicable ? Math.round(taxBasis * 0.01) : 0;
+    return {
+      consideration: price,
+      stampDutyValue: sdv,
+      taxBasis,
+      applicable,
+      tdsAmount,
+      headline: '1% TDS may apply under Section 194-IA.',
+      formNote: 'File Form 26QB within 30 days from end of month of deduction and issue Form 16B to seller.',
+      statutoryNote: applicable
+        ? 'Indicative only: Section 194-IA applies at ₹50,00,000+ (higher of consideration or Stamp Duty Value) for non-agricultural immovable property with resident seller; Form 26QB deduction is adjusted from seller payout and is NOT a government registration fee.'
+        : 'Indicative only: Below ₹50,00,000 threshold — Section 194-IA 1% TDS generally does not trigger unless Stamp Duty Value (Ready Reckoner) ≥ ₹50,00,000. Verify applicability with a CA.'
+    };
+  }
+  window.computeProTds194IAInfo = computeProTds194IAInfo;
+
+  function renderProTdsAlertHtml(info, elementId = 'pro-tds-alert-box') {
+    if (!info) return '';
+    if (info.applicable) {
+      return `
+        <div id="${elementId}" style="background:#fffbeb;border:1.5px solid #f59e0b;border-radius:12px;padding:12px 14px;margin:12px 0;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <strong style="color:#92400e;font-size:13px;">⚠️ ${info.headline}</strong>
+            <span class="badge" style="background:#fef3c7;color:#b45309;font-weight:800;font-size:11.5px;">Indicative 1% TDS: ₹${info.tdsAmount.toLocaleString('en-IN')}</span>
+          </div>
+          <div style="font-size:12px;color:#78350f;line-height:1.45;">
+            <div><strong>Form 26QB Reminder:</strong> ${info.formNote}</div>
+            <div style="margin-top:3px;color:#92400e;font-size:11px;">${info.statutoryNote} (Basis: ₹${info.taxBasis.toLocaleString('en-IN')}) — Shown separately; NOT added to Stamp Duty/Registration total.</div>
+          </div>
+        </div>
+      `;
+    }
+    return `
+      <div id="${elementId}" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px 12px;margin:12px 0;font-size:11.5px;color:#475569;">
+        <strong>ℹ️ Section 194-IA TDS Status:</strong> Not triggered at ₹${info.taxBasis.toLocaleString('en-IN')} (&lt; ₹50,00,000). ${info.statutoryNote}
+      </div>
+    `;
+  }
+
+  function thaneChecklistModal(dealObj) {
+    if (!dealObj || !isProCloserUser()) return;
+    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+    const checklist = normalizeThaneChecklist(dealObj.registrationChecklist);
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.cssText = 'max-width:480px;width:92vw;padding:22px;background:#fff;border-radius:18px;';
+
+    const renderChk = () => {
+      const doneCount = THANE_REG_CHECKLIST_ITEMS.filter(it => checklist[it.key]).length;
+      modal.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #f1f5f9;padding-bottom:10px;margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0;font-size:16px;font-weight:800;color:#0f172a;">📋 Thane Registration Checklist</h3>
+            <div style="font-size:12px;color:#64748b;">${esc(dealObj.propertyTitle || 'Deal')} · ${doneCount}/5 Completed</div>
+          </div>
+          <button type="button" id="close-thane-chk-btn" style="background:none;border:none;font-size:20px;cursor:pointer;color:#64748b;">✕</button>
+        </div>
+        <div style="display:grid;gap:8px;margin-bottom:16px;">
+          ${THANE_REG_CHECKLIST_ITEMS.map(it => `
+            <label style="display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid ${checklist[it.key] ? '#86efac' : '#e2e8f0'};background:${checklist[it.key] ? '#f0fdf4' : '#f8fafc'};border-radius:10px;cursor:pointer;font-size:13px;font-weight:650;color:#0f172a;">
+              <input type="checkbox" class="thane-modal-chk-input" data-chk-key="${it.key}" ${checklist[it.key] ? 'checked' : ''} style="width:17px;height:17px;" />
+              <span>${esc(it.label)}</span>
+            </label>
+          `).join('')}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="button secondary" id="cancel-thane-chk-btn">Close</button>
+          <button type="button" class="button primary" id="save-thane-chk-btn" style="background:#059669;">✓ Save Checklist</button>
+        </div>
+      `;
+      modal.querySelectorAll('.thane-modal-chk-input').forEach(cb => {
+        cb.onchange = () => {
+          checklist[cb.dataset.chkKey] = cb.checked;
+          renderChk();
+        };
+      });
+      const closeM = () => backdrop.remove();
+      modal.querySelector('#close-thane-chk-btn').onclick = closeM;
+      modal.querySelector('#cancel-thane-chk-btn').onclick = closeM;
+      modal.querySelector('#save-thane-chk-btn').onclick = () => {
+        dealObj.registrationChecklist = { ...checklist };
+        dealObj.updatedAt = new Date().toISOString();
+        const dealsArr = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
+        const idx = dealsArr.findIndex(x => String(x.id) === String(dealObj.id));
+        if (idx !== -1) dealsArr[idx] = { ...dealsArr[idx], registrationChecklist: { ...checklist }, updatedAt: dealObj.updatedAt };
+        state.deals = dealsArr;
+        localStorage.setItem('brokerai.deals', JSON.stringify(state.deals));
+        if (typeof pushProRecordToCloud === 'function') pushProRecordToCloud('deals', dealsArr[idx] || dealObj);
+        showToast('✓ Thane Registration Checklist saved for this deal!', 'success');
+        closeM();
+        if (state.page === 'deals') dealsView();
+      };
+    };
+
+    renderChk();
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    backdrop.onclick = (e) => { if (e.target === backdrop) backdrop.remove(); };
+    modal.onclick = (e) => e.stopPropagation();
   }
 
   function dealDrawer(deal = null) {
@@ -9674,12 +11868,36 @@ Best regards,
 
             <div class="field">
               <label>Agreed Deal Value (₹)</label>
-              <input class="input" name="agreedPrice" type="number" required value="${dealObj?.agreedPrice || ''}" placeholder="e.g. 12500000" />
+              <input class="input" id="deal-agreed-price-input" name="agreedPrice" type="number" required value="${dealObj?.agreedPrice || ''}" placeholder="e.g. 12500000" />
             </div>
             <div class="field">
               <label>Brokerage Rate (%)</label>
               <input class="input" name="brokerageRate" type="number" step="0.1" value="${dealObj?.brokerageRate || 1.5}" placeholder="1.5" />
             </div>
+            ${isProCloserUser() ? `
+              <div class="field full" id="pro-deal-tds-container">
+                ${renderProTdsAlertHtml(computeProTds194IAInfo(dealObj?.agreedPrice || 0), 'pro-deal-tds-alert')}
+              </div>
+              <div class="field full" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <strong style="font-size:12.5px;color:#0f172a;">📋 Thane Registration Checklist (Per-Deal)</strong>
+                  <span class="badge info" id="pro-deal-chk-count" style="font-size:11px;">
+                    ${(() => { const c = normalizeThaneChecklist(dealObj?.registrationChecklist); return THANE_REG_CHECKLIST_ITEMS.filter(i => c[i.key]).length; })()}/5 Verified
+                  </span>
+                </div>
+                <div style="display:grid;gap:6px;">
+                  ${(() => {
+                    const chk = normalizeThaneChecklist(dealObj?.registrationChecklist);
+                    return THANE_REG_CHECKLIST_ITEMS.map(it => `
+                      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#334155;cursor:pointer;">
+                        <input type="checkbox" class="deal-thane-chk-box" name="chk_${it.key}" ${chk[it.key] ? 'checked' : ''} style="width:16px;height:16px;" />
+                        <span>${esc(it.label)}</span>
+                      </label>
+                    `).join('');
+                  })()}
+                </div>
+              </div>
+            ` : ''}
             <div class="field">
               <label>Current Deal Stage</label>
               <select class="select" name="stage">
@@ -9688,7 +11906,7 @@ Best regards,
             </div>
             <div class="field">
               <label>Target Closing Date</label>
-              <input class="input" name="targetCloseDate" type="date" value="${dealObj?.targetCloseDate || new Date(Date.now() + 15*86400000).toISOString().slice(0,10)}" />
+              <input class="input" name="targetCloseDate" type="date" value="${dealObj?.targetCloseDate || toLocalDateInputValue(new Date(Date.now() + 15*86400000))}" />
             </div>
             <div class="field">
               <label>Token Amount Received (₹)</label>
@@ -9706,6 +11924,7 @@ Best regards,
         </div>
       </form>
       <div class="form-actions">
+        ${(dealObj && isProCloserUser()) ? `<button type="button" class="button secondary" id="delete-deal-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
         <button class="button secondary" id="cancel-deal">Cancel</button>
         <button class="button primary" id="save-deal-btn">${dealObj ? 'Update Deal' : 'Create Deal'}</button>
       </div>`;
@@ -9714,6 +11933,33 @@ Best regards,
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-deal')) drawer.querySelector('#cancel-deal').onclick = close;
+    const delDealBtn = drawer.querySelector('#delete-deal-btn');
+    if (delDealBtn && dealObj) {
+      delDealBtn.onclick = async () => {
+        await deleteProRecord('deals', dealObj.id);
+        showToast(`🗑 Deal "${esc(dealObj.propertyTitle || dealObj.leadName)}" deleted & synced.`, 'success');
+        close();
+        if (state.page === 'deals') dealsView();
+        else render();
+      };
+    }
+
+    if (isProCloserUser()) {
+      const agreedInput = drawer.querySelector('#deal-agreed-price-input');
+      const tdsContainer = drawer.querySelector('#pro-deal-tds-container');
+      if (agreedInput && tdsContainer) {
+        agreedInput.oninput = () => {
+          tdsContainer.innerHTML = renderProTdsAlertHtml(computeProTds194IAInfo(agreedInput.value), 'pro-deal-tds-alert');
+        };
+      }
+      const chkCountBadge = drawer.querySelector('#pro-deal-chk-count');
+      drawer.querySelectorAll('.deal-thane-chk-box').forEach(cb => {
+        cb.onchange = () => {
+          const done = Array.from(drawer.querySelectorAll('.deal-thane-chk-box')).filter(x => x.checked).length;
+          if (chkCountBadge) chkCountBadge.textContent = `${done}/5 Verified`;
+        };
+      });
+    }
 
     const btnResi = drawer.querySelector('#deal-cat-resi-btn');
     const btnComm = drawer.querySelector('#deal-cat-comm-btn');
@@ -9778,8 +12024,16 @@ Best regards,
 
       const expectedBrokerage = prop?.listingType === 'RENT' ? agreedPrice : Math.round(agreedPrice * (brokerageRate / 100));
 
+      const registrationChecklist = isProCloserUser()
+        ? THANE_REG_CHECKLIST_ITEMS.reduce((acc, it) => {
+            acc[it.key] = !!drawer.querySelector(`[name="chk_${it.key}"]`)?.checked;
+            return acc;
+          }, {})
+        : dealObj?.registrationChecklist;
+
       const payload = {
         id: dealObj?.id || Date.now(),
+        _syncVersion: dealObj?._syncVersion,
         leadId,
         leadName: lead?.name || 'Client',
         leadPhone: lead?.phone || '',
@@ -9802,7 +12056,9 @@ Best regards,
         tokenAmount,
         assignedAgentName,
         notes,
-        createdAt: dealObj?.createdAt || new Date().toISOString()
+        ...(registrationChecklist ? { registrationChecklist } : {}),
+        createdAt: dealObj?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
       };
 
       if (!state.deals || !state.deals.length) {
@@ -9824,6 +12080,9 @@ Best regards,
       }
 
       localStorage.setItem('brokerai.deals', JSON.stringify(state.deals));
+      if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
+        pushProRecordToCloud('deals', payload);
+      }
       showToast(`✓ ${isComm ? 'Commercial' : 'Residential'} deal for "${esc(payload.propertyTitle)}" saved!`, 'success');
       close();
       if (state.page === 'deals') dealsView();
@@ -9986,6 +12245,16 @@ Best regards,
         </table>
       </div>
 
+      ${isProCloserUser() ? `
+        <div style="display:grid;grid-template-columns:1fr;gap:8px;margin-bottom:12px;">
+          <div style="display:flex;align-items:center;gap:10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;">
+            <label style="font-size:11.5px;font-weight:700;color:#475569;white-space:nowrap;">Stamp Duty Valuation / Ready Reckoner (Optional, ₹):</label>
+            <input class="input" id="calc-sdv-input" type="number" min="0" placeholder="Same as agreement value" style="font-size:12px;padding:5px 8px;" />
+          </div>
+          <div id="pro-costsheet-tds-container"></div>
+        </div>
+      ` : ''}
+
       <!-- LIVE HOME LOAN & EMI SIMULATOR -->
       <div class="cost-calc-section">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -10108,7 +12377,20 @@ Best regards,
 
       modal.querySelector('#calc-tenure-label').textContent = `${tenureYears} Years (${tenureMonths} Months)`;
       modal.querySelector('#calc-downpayment-val').textContent = `₹${downPayment.toLocaleString('en-IN')} In-Hand`;
+
+      if (isProCloserUser()) {
+        const tdsBox = modal.querySelector('#pro-costsheet-tds-container');
+        const sdvVal = modal.querySelector('#calc-sdv-input')?.value;
+        if (tdsBox) {
+          tdsBox.innerHTML = renderProTdsAlertHtml(computeProTds194IAInfo(base, sdvVal), 'pro-costsheet-tds-alert');
+        }
+      }
     };
+
+    if (isProCloserUser()) {
+      const sdvEl = modal.querySelector('#calc-sdv-input');
+      if (sdvEl) sdvEl.oninput = recalculate;
+    }
 
     const priceSlider = modal.querySelector('#calc-price-slider');
     const priceSliderLabel = modal.querySelector('#slider-price-label');
@@ -10547,14 +12829,13 @@ Password: *${pass}*
     const signoutBtn = drawer.querySelector('#drawer-signout-btn');
     if (signoutBtn) signoutBtn.onclick = () => {
       close();
-      if (typeof handleSignOut === 'function') handleSignOut();
+      if (typeof window.handleSignOut === 'function') window.handleSignOut();
       else {
-        localStorage.removeItem('brokerai.token');
-        localStorage.removeItem('brokerai.user');
-        localStorage.removeItem('brokerai.owner_auth');
+        if (typeof clearAuthSessionStorage === 'function') clearAuthSessionStorage();
         state.token = null;
         state.user = null;
-        state.authStep = 'PHONE';
+        state.isOwnerAuthenticated = false;
+        state.authStep = 'EMAIL';
         location.hash = '#/login';
         authView('login');
       }
@@ -10608,6 +12889,15 @@ Password: *${pass}*
         setTimeout(checkMobileInstallBanner, 600);
       }
     } catch (e) {}
+
+    // Pro Cloud Sync Pill Handler
+    const proSyncPill = document.querySelector('#topbar-pro-sync-pill');
+    if (proSyncPill) {
+      proSyncPill.onclick = (e) => {
+        e.preventDefault();
+        if (typeof syncProWorkspaceNow === 'function') syncProWorkspaceNow({ runMigration: true, manual: true });
+      };
+    }
 
     // Spotlight Search Command Bar
     const spotBtn = document.querySelector('#topbar-spotlight-btn');
@@ -10740,6 +13030,20 @@ Password: *${pass}*
       render();
     };
 
+    const e2eeUnlockBannerBtn = document.querySelector('#e2ee-banner-unlock-btn');
+    if (e2eeUnlockBannerBtn) e2eeUnlockBannerBtn.onclick = () => {
+      if (typeof promptUnlockE2EEModal === 'function') promptUnlockE2EEModal();
+    };
+    const e2eeTopPill = document.querySelector('#topbar-e2ee-pill');
+    if (e2eeTopPill) e2eeTopPill.onclick = () => {
+      if (state.e2eeLocked) {
+        if (typeof promptUnlockE2EEModal === 'function') promptUnlockE2EEModal();
+      } else {
+        state.settingsTab = 'SYNC_BACKUP';
+        window.location.hash = '#/settings';
+      }
+    };
+
     // Mobile Floating Action Button (FAB) Speed Dial
     const fabBtn = document.querySelector('#mobile-fab-btn');
     const fabSheet = document.querySelector('#mobile-fab-sheet');
@@ -10770,6 +13074,7 @@ Password: *${pass}*
 
     // Signout Handlers (releases active device slot on Supabase cleanly)
     const handleSignOut = async () => {
+      if (typeof stopProCloudSync === 'function') stopProCloudSync();
       const tokenToRevoke = state.token;
       try {
         await unregisterClientDeviceSupabase(tokenToRevoke);
@@ -10802,7 +13107,7 @@ Password: *${pass}*
   // ==========================================================================
 
   function getPropertyForMicrosite(propId) {
-    const allProps = (state.properties && state.properties.length) ? state.properties : (typeof demoProperties !== 'undefined' ? demoProperties : []);
+    const allProps = (state.properties && state.properties.length) ? state.properties : ((state.demo && typeof demoProperties !== 'undefined') ? demoProperties : []);
     if (!allProps.length) {
       return {
         id: 201,
@@ -11321,7 +13626,7 @@ Password: *${pass}*
           }
 
           // Auto-save lead into CRM
-          if (!state.leads) state.leads = (typeof demoLeads !== 'undefined' ? demoLeads : []);
+          if (!state.leads) state.leads = (state.demo && typeof demoLeads !== 'undefined') ? demoLeads : [];
           let existingLead = state.leads.find(l => l.phone && l.phone.replace(/[^0-9]/g, '') === cPhone.replace(/[^0-9]/g, ''));
           if (!existingLead) {
             existingLead = {
@@ -11375,7 +13680,7 @@ Password: *${pass}*
 
   // Modal version to preview the microsite inside dashboard
   function clientMicrositeModal(property) {
-    const prop = property || (state.properties && state.properties[0]) || (typeof demoProperties !== 'undefined' ? demoProperties[0] : null);
+    const prop = property || (state.properties && state.properties[0]) || ((state.demo && typeof demoProperties !== 'undefined') ? demoProperties[0] : null);
     if (!prop) {
       showToast('No property selected for microsite preview', 'error');
       return;
@@ -11440,7 +13745,7 @@ Password: *${pass}*
   // ==========================================================================
 
   function stampDutyCostCalculatorModal(property = null) {
-    const allProps = (state.properties && state.properties.length) ? state.properties : demoProperties;
+    const allProps = (state.properties && state.properties.length) ? state.properties : ((state.demo && typeof demoProperties !== 'undefined') ? demoProperties : []);
     let selectedProp = property || allProps[0];
     let customPrice = selectedProp?.price || 12500000;
     let isFemale = false;
@@ -11541,6 +13846,8 @@ Password: *${pass}*
             </tbody>
           </table>
         </div>
+
+        ${isProCloserUser() ? renderProTdsAlertHtml(computeProTds194IAInfo(customPrice), 'pro-stamp-tds-alert') : ''}
 
         <!-- EMI ESTIMATOR -->
         <div style="background:#0f172a;color:#fff;border-radius:12px;padding:16px;margin-bottom:18px;">
@@ -11644,8 +13951,8 @@ Password: *${pass}*
     }
 
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
-    const allProps = (state.properties && state.properties.length) ? state.properties : demoProperties;
-    const allLeads = (state.leads && state.leads.length) ? state.leads : demoLeads;
+    const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
+    const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const s = state.agencySettings || defaultAgencySettings;
 
     const prop = property || allProps.find(p => p.listingType === 'RENT') || allProps[0];
@@ -11657,9 +13964,9 @@ Password: *${pass}*
     drawer.className = 'drawer';
     drawer.style.cssText = 'width:min(820px, 100vw);';
 
-    const agreementDate = new Date().toISOString().slice(0, 10);
+    const agreementDate = toLocalDateInputValue();
     const startDateObj = new Date(Date.now() + 7 * 86400000);
-    const startDate = startDateObj.toISOString().slice(0, 10);
+    const startDate = toLocalDateInputValue(startDateObj);
     const defaultDuration = 11;
 
     const calcEndFromStart = (sDateStr, months) => {
@@ -12120,7 +14427,7 @@ Password: *${pass}*
           ctx.fillText(signText, 14, 45);
           ctx.font = '10px sans-serif';
           ctx.fillStyle = '#64748b';
-          ctx.fillText('Digital Verification: ' + new Date().toISOString().slice(0, 10), 14, 68);
+          ctx.fillText('Digital Verification: ' + toLocalDateInputValue(), 14, 68);
           ctx.restore();
         };
       }
@@ -12287,6 +14594,9 @@ Password: *${pass}*
       };
       state.documents.unshift(doc);
       localStorage.setItem('brokerai.documents', JSON.stringify(state.documents));
+      if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+        pushProRecordToCloud('documents', doc);
+      }
       showToast(`📥 ${isComm ? 'Commercial Lease' : 'Residential Agreement'} saved in Legal Vault!`, 'success');
       close();
       if (state.page === 'documents') documentsView();
@@ -12333,8 +14643,8 @@ Password: *${pass}*
     }
 
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
-    const allProps = (state.properties && state.properties.length) ? state.properties : demoProperties;
-    const allLeads = (state.leads && state.leads.length) ? state.leads : demoLeads;
+    const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
+    const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const s = state.agencySettings || defaultAgencySettings;
 
     const prop = property || allProps[0];
@@ -12346,7 +14656,7 @@ Password: *${pass}*
     drawer.className = 'drawer';
     drawer.style.cssText = 'width:min(820px, 100vw);';
 
-    const agreementDate = new Date().toISOString().slice(0, 10);
+    const agreementDate = toLocalDateInputValue();
     const salePrice = prop.price || 14800000;
     const tokenAmt = 100000;
 
@@ -12453,7 +14763,7 @@ Password: *${pass}*
 
     if (drawer.querySelector('#allotment-save-vault')) drawer.querySelector('#allotment-save-vault').onclick = () => {
       if (!state.documents) state.documents = getStoredDocuments();
-      state.documents.unshift({
+      const allotDoc = {
         id: Date.now(),
         title: `RERA Allotment Deed - ${client?.name || 'Buyer'} (${prop.title})`,
         category: 'DEAL_PAPERWORK',
@@ -12464,9 +14774,14 @@ Password: *${pass}*
         leadName: client?.name,
         documentNumber: `AL-${Date.now().toString().slice(-6)}`,
         notes: `Consideration: ${formatPrice(salePrice, 'SALE')} | Token: ₹${tokenAmt.toLocaleString('en-IN')} | MahaRERA: ${prop.mahaReraId || 'P51700028890'}`,
-        verifiedAt: new Date().toISOString()
-      });
+        verifiedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      state.documents.unshift(allotDoc);
       localStorage.setItem('brokerai.documents', JSON.stringify(state.documents));
+      if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+        pushProRecordToCloud('documents', allotDoc);
+      }
       showToast('📥 RERA Allotment Letter saved to Legal Vault!', 'success');
       close();
       if (state.page === 'documents') documentsView();
@@ -12656,7 +14971,7 @@ Password: *${pass}*
             </div>
             <div class="field">
               <label>Receipt Date *</label>
-              <input class="input" name="receiptDate" type="date" required value="${new Date().toISOString().slice(0,10)}" />
+              <input class="input" name="receiptDate" type="date" required value="${toLocalDateInputValue()}" />
             </div>
             <div class="field full">
               <label>Token Validity & Conditions</label>
@@ -12845,7 +15160,7 @@ Password: *${pass}*
     let agreedValue = doc.agreedTotalDealValue;
     let paymentMode = doc.paymentMode;
     let txRef = doc.transactionReference;
-    let receiptDate = doc.receiptDate || (doc.verifiedAt ? doc.verifiedAt.slice(0, 10) : new Date().toISOString().slice(0, 10));
+    let receiptDate = doc.receiptDate || (doc.verifiedAt ? toLocalDateInputValue(doc.verifiedAt) : toLocalDateInputValue());
 
     if (doc.notes) {
       if (!tokenAmount && doc.notes.includes('Token')) {
@@ -13098,6 +15413,9 @@ Password: *${pass}*
             <span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:800;color:#ffffff;background:${getPlanCapabilities().color};padding:3px 10px;border-radius:14px;">
               ${getPlanCapabilities().badge}
             </span>
+            <button type="button" id="settings-quick-e2ee-pill" style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:800;padding:4px 11px;border-radius:14px;border:1px solid ${state.e2eeLocked ? '#fcd34d' : (isE2EEEnabled() ? '#a7f3d0' : '#cbd5e1')};background:${state.e2eeLocked ? '#fffbeb' : (isE2EEEnabled() ? '#ecfdf5' : '#f8fafc')};color:${state.e2eeLocked ? '#b45309' : (isE2EEEnabled() ? '#047857' : '#334155')};cursor:pointer;">
+              ${state.e2eeLocked ? '🔐 E2EE Locked (Unlock)' : (isE2EEEnabled() ? '🛡️ E2EE Active' : '🔐 Enable E2EE Encryption')}
+            </button>
           </div>
           <div style="font-size:13px;color:#64748b;margin-top:4px;">${esc((state.user?.role || '').replaceAll('_', ' ') || 'Real Estate Broker')} · <strong>${esc(s.agencyName || 'Prime Realty Advisors')}</strong></div>
           <div style="display:flex;gap:16px;margin-top:8px;font-size:12px;color:#64748b;flex-wrap:wrap;">
@@ -13122,7 +15440,7 @@ Password: *${pass}*
         <button class="filter-tab ${state.settingsTab === 'COMMISSIONS_POLICY' ? 'active' : ''}" data-stab="COMMISSIONS_POLICY">💰 Commission Rules & Splits</button>
         <button class="filter-tab ${state.settingsTab === 'BANKING_TAX' ? 'active' : ''}" data-stab="BANKING_TAX">🏦 Banking, GST & Invoicing</button>
         <button class="filter-tab ${state.settingsTab === 'AI_WHATSAPP' ? 'active' : ''}" data-stab="AI_WHATSAPP">✦ AI & WhatsApp Automation</button>
-        <button class="filter-tab ${state.settingsTab === 'SYNC_BACKUP' ? 'active' : ''}" data-stab="SYNC_BACKUP">🔄 Sync & Data Backup</button>
+        <button class="filter-tab ${state.settingsTab === 'SYNC_BACKUP' ? 'active' : ''}" data-stab="SYNC_BACKUP">🔐 Security, Sync & Backup</button>
       </div>
 
       <form id="agency-settings-form">
@@ -13178,14 +15496,19 @@ Password: *${pass}*
 
         <!-- TAB 2: COMMISSION POLICY & SPLITS -->
         
-        <!-- TAB: TEAM ROSTER (12 / 20 SEATS) -->
+        <!-- TAB: TEAM ROSTER -->
         <div id="tab-team-roster" style="display:${state.settingsTab === 'TEAM_ROSTER' ? 'block' : 'none'};">
+          ${(() => {
+            if (!isProCloserUser()) {
+              const liveRoster = getStoredTeamRoster();
+              const maxTeamSeats = getPlanCapabilities().teamSeats || 20;
+              return `
           <section class="settings-group-card" style="margin-bottom:20px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
               <div>
                 <h3 class="settings-group-title" style="margin:0 0 4px;display:flex;align-items:center;gap:8px;">
                   👥 Closer Agent Seats & Role-Based Access
-                  <span class="badge success">12 / 20 Seats Active</span>
+                  <span class="badge success">${liveRoster.length} / ${maxTeamSeats} Seats Active</span>
                 </h3>
                 <p class="settings-group-desc" style="margin:0;">Manage team members, territory desk assignments, and closer access permissions.</p>
               </div>
@@ -13208,46 +15531,62 @@ Password: *${pass}*
                   </tr>
                 </thead>
                 <tbody>
-                  <tr>
-                    <td><strong>Aarav Mehta</strong></td>
-                    <td>+91 98201 11223</td>
-                    <td><span class="badge success">Agency Principal</span></td>
-                    <td>Hiranandani Estate</td>
-                    <td>8 Deals</td>
-                    <td><span class="badge success">Active</span></td>
-                    <td><button type="button" class="button secondary edit-agent-role-btn" style="font-size:11px;padding:4px 8px;">Edit Role</button></td>
-                  </tr>
-                  <tr>
-                    <td><strong>Mohak Vaswani</strong></td>
-                    <td>+91 91370 00000</td>
-                    <td><span class="badge success">Senior Luxury Closer</span></td>
-                    <td>Majiwada Junction</td>
-                    <td>7 Deals</td>
-                    <td><span class="badge success">Active</span></td>
-                    <td><button type="button" class="button secondary edit-agent-role-btn" style="font-size:11px;padding:4px 8px;">Edit Role</button></td>
-                  </tr>
-                  <tr>
-                    <td><strong>Pooja Nair</strong></td>
-                    <td>+91 98190 44556</td>
-                    <td><span class="badge info">Residential Specialist</span></td>
-                    <td>Kolshet Road</td>
-                    <td>6 Deals</td>
-                    <td><span class="badge success">Active</span></td>
-                    <td><button type="button" class="button secondary edit-agent-role-btn" style="font-size:11px;padding:4px 8px;">Edit Role</button></td>
-                  </tr>
-                  <tr>
-                    <td><strong>Rohan Deshmukh</strong></td>
-                    <td>+91 98200 77889</td>
-                    <td><span class="badge info">Commercial Closer</span></td>
-                    <td>Ghodbunder Road</td>
-                    <td>5 Deals</td>
-                    <td><span class="badge success">Active</span></td>
-                    <td><button type="button" class="button secondary edit-agent-role-btn" style="font-size:11px;padding:4px 8px;">Edit Role</button></td>
-                  </tr>
+                  ${liveRoster.length ? liveRoster.map(agent => `
+                    <tr>
+                      <td><strong>${esc(agent.name || 'Agent')}</strong></td>
+                      <td>${esc(agent.phone || '—')}</td>
+                      <td><span class="badge info">${esc(agent.role || 'Closer')}</span></td>
+                      <td>${esc(agent.desk || 'Main Desk')}</td>
+                      <td>${Number(agent.dealsClosed || 0)} Deals</td>
+                      <td><span class="badge success">${esc(agent.status || 'Active')}</span></td>
+                      <td><button type="button" class="button secondary edit-agent-role-btn" style="font-size:11px;padding:4px 8px;">Edit Role</button></td>
+                    </tr>
+                  `).join('') : `
+                    <tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b;">No closer agents added yet. Click "+ Add Closer Agent" to assign a team seat.</td></tr>
+                  `}
                 </tbody>
               </table>
             </div>
-          </section>
+          </section>`;
+            }
+            const proRows = buildProTeamLeaderboardRows();
+            const seatsUsed = proRows.length;
+            const seatFull = seatsUsed >= 2;
+            return `
+          <section class="settings-group-card" style="margin-bottom:20px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+              <div>
+                <h3 class="settings-group-title" style="margin:0 0 4px;display:flex;align-items:center;gap:8px;">
+                  👥 Pro Closer Team Seats
+                  <span class="badge ${seatFull ? 'warm' : 'success'}">${seatsUsed} / 2 Seats Active</span>
+                </h3>
+                <p class="settings-group-desc" style="margin:0;">Pro Closer supports 2 total seats (1 Principal Broker + 1 Team Agent) with synchronized workspace access.</p>
+              </div>
+              <button type="button" class="button primary" id="open-add-agent-modal-btn" ${seatFull || !isProWorkspaceOwner() ? 'disabled' : ''} style="background:${seatFull ? '#94a3b8' : '#059669'};font-weight:800;">
+                ${seatFull ? '🔒 2 / 2 Seats Used' : '+ Add Team Agent (Seat 2)'}
+              </button>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Seat & Name</th><th>Email / Phone</th><th>Role</th><th>Desk</th><th>Deals Closed</th><th>Status</th></tr>
+                </thead>
+                <tbody>
+                  ${proRows.map(r => `
+                    <tr>
+                      <td><strong>${esc(r.name)}</strong> <span class="badge info" style="font-size:10px;">${esc(r.seatLabel)}</span></td>
+                      <td>${esc(r.email || '—')} · ${esc(r.phone || '—')}</td>
+                      <td>${esc(r.role)}</td>
+                      <td>${esc(r.desk || 'Thane West')}</td>
+                      <td>${r.dealsClosed} Deals</td>
+                      <td><span class="badge cold">Active</span></td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          </section>`;
+          })()}
         </div>
 
         <!-- TAB: BRANCH TERRITORY DESKS -->
@@ -13265,34 +15604,25 @@ Password: *${pass}*
               </button>
             </div>
 
+            ${(() => {
+              const liveDesks = getStoredBranchDesks();
+              if (!liveDesks.length) {
+                return `<div style="padding:20px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;color:#64748b;font-size:13px;text-align:center;">No territory desks configured yet. Click <strong>+ Create Territory Desk</strong> to set up an office hub.</div>`;
+              }
+              return `
             <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(280px, 1fr));gap:16px;">
-              <div style="padding:16px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:14px;color:#0f172a;">📍 Hiranandani Estate Desk</strong>
-                  <span class="badge info">4 Closer Seats</span>
+              ${liveDesks.map(d => `
+                <div style="padding:16px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <strong style="font-size:14px;color:#0f172a;">📍 ${esc(d.name)}</strong>
+                    <span class="badge info">${Number(d.closers || 0)} Closer Seats</span>
+                  </div>
+                  <div style="font-size:12px;color:#64748b;margin:6px 0 10px;">${esc(d.address || 'Territory Desk')}</div>
+                  <div style="font-size:12.5px;color:#059669;font-weight:700;">Monthly Closed Volume: ₹${Number(d.volumeCr || 0).toFixed(1)} Cr</div>
                 </div>
-                <div style="font-size:12px;color:#64748b;margin:6px 0 10px;">Rodas Enclave, The Walk, One Hiranandani Park</div>
-                <div style="font-size:12.5px;color:#059669;font-weight:700;">Monthly Closed Volume: ₹7.4 Cr</div>
-              </div>
-
-              <div style="padding:16px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:14px;color:#0f172a;">📍 Majiwada Junction Desk</strong>
-                  <span class="badge info">3 Closer Seats</span>
-                </div>
-                <div style="font-size:12px;color:#64748b;margin:6px 0 10px;">Rustomjee Urbania, Lodha Crown, Pokhran Rd 2</div>
-                <div style="font-size:12.5px;color:#059669;font-weight:700;">Monthly Closed Volume: ₹5.8 Cr</div>
-              </div>
-
-              <div style="padding:16px;background:#f8fafc;border-radius:12px;border:1px solid #e2e8f0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <strong style="font-size:14px;color:#0f172a;">📍 Kolshet Road Desk</strong>
-                  <span class="badge info">3 Closer Seats</span>
-                </div>
-                <div style="font-size:12px;color:#64748b;margin:6px 0 10px;">Lodha Amara, Kalpataru Parkcity, Grand Central Park</div>
-                <div style="font-size:12.5px;color:#059669;font-weight:700;">Monthly Closed Volume: ₹4.2 Cr</div>
-              </div>
-            </div>
+              `).join('')}
+            </div>`;
+            })()}
           </section>
         </div>
 
@@ -13402,7 +15732,7 @@ Password: *${pass}*
               <div>
                 <h3 class="settings-group-title" style="margin:0 0 4px;display:flex;align-items:center;gap:8px;">
                   🔄 Real-Time Multi-Device Cloud Sync
-                  <span class="badge" style="background:#dcfce7;color:#15803d;font-weight:800;font-size:11px;">● LIVE CONNECTED</span>
+                  <span class="badge" id="pro-sync-status-badge" style="background:#dcfce7;color:#15803d;font-weight:800;font-size:11px;">● ${isProCloserUser() ? 'SUPABASE CLOUD SYNCED' : 'LIVE CONNECTED'}</span>
                 </h3>
                 <p class="settings-group-desc" style="margin:0;">Synchronizes all Thane leads, properties, showing appointments, and legal agreements across your mobile phones, tablets, and desktop PCs.</p>
               </div>
@@ -13443,6 +15773,45 @@ Password: *${pass}*
                   <span><strong>Offline-First Resilience</strong> (Cache full Thane inventory & contacts for site visits in basements/lifts)</span>
                 </label>
               </div>
+            </div>
+          </section>
+
+          <!-- SECTION 1.5: ZERO-KNOWLEDGE END-TO-END ENCRYPTION -->
+          <section class="settings-group-card" style="margin-bottom:20px;border:1.5px solid ${state.e2eeLocked ? '#f59e0b' : (isE2EEEnabled() ? '#10b981' : '#e2e8f0')};">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;margin-bottom:14px;">
+              <div>
+                <h3 class="settings-group-title" style="margin:0 0 4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  🛡️ Zero-Knowledge Client-Side Encryption (AES-256-GCM)
+                  <span class="badge" id="e2ee-status-badge" style="background:${state.e2eeLocked ? '#fef3c7' : (isE2EEEnabled() ? '#dcfce7' : '#f1f5f9')};color:${state.e2eeLocked ? '#b45309' : (isE2EEEnabled() ? '#15803d' : '#475569')};font-weight:800;font-size:11px;">
+                    ${state.e2eeLocked ? '🔐 LOCKED (PASSPHRASE NEEDED)' : (isE2EEEnabled() ? '🛡️ ACTIVE & UNLOCKED' : '● STANDARD TRANSPORT + SERVER ENCRYPTION')}
+                  </span>
+                </h3>
+                <p class="settings-group-desc" style="margin:0;">
+                  Encrypts every lead, client phone, property, deal, and commission inside your browser with <strong>AES-256-GCM</strong> before saving locally or syncing to Supabase—so database viewers only see unreadable ciphertext.
+                </p>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              ${!isE2EEEnabled() ? `
+                <button type="button" class="button primary" id="e2ee-enable-btn" style="background:#059669;border-color:#059669;font-weight:800;">
+                  🔐 Enable Zero-Knowledge E2EE
+                </button>
+              ` : state.e2eeLocked ? `
+                <button type="button" class="button primary" id="e2ee-unlock-btn" style="background:#d97706;border-color:#d97706;font-weight:800;">
+                  🔓 Unlock Encrypted Workspace
+                </button>
+              ` : `
+                <button type="button" class="button secondary" id="e2ee-download-key-btn" style="font-weight:750;">
+                  🔑 Download Recovery Info
+                </button>
+                <button type="button" class="button secondary" id="e2ee-lock-btn" style="font-weight:750;">
+                  🔒 Lock Workspace Now
+                </button>
+                <button type="button" class="button secondary" id="e2ee-disable-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;font-weight:750;">
+                  🔓 Turn Off E2EE
+                </button>
+              `}
             </div>
           </section>
 
@@ -13537,6 +15906,10 @@ Password: *${pass}*
     const addAgentBtn = document.querySelector('#open-add-agent-modal-btn');
     if (addAgentBtn) {
       addAgentBtn.onclick = () => {
+        if (isProCloserUser()) {
+          promptAddAgentModal();
+          return;
+        }
         const modalHtml = `
           <div class="modal-backdrop" style="position:fixed;inset:0;background:rgba(0,0,0,0.7);z-index:99999;display:flex;align-items:center;justify-content:center;padding:20px;">
             <div style="background:#0f172a;border:1px solid #10b981;border-radius:20px;max-width:500px;width:100%;padding:28px;color:#ffffff;box-shadow:0 25px 50px rgba(0,0,0,0.5);">
@@ -13594,16 +15967,22 @@ Password: *${pass}*
     // Sync & Backup Action Handlers
     const forceSyncBtn = document.querySelector('#force-sync-now-btn');
     if (forceSyncBtn) {
-      forceSyncBtn.onclick = () => {
+      forceSyncBtn.onclick = async () => {
         forceSyncBtn.disabled = true;
         forceSyncBtn.textContent = '🔄 Syncing...';
-        setTimeout(() => {
+        if (isProCloserUser() && typeof syncProWorkspaceNow === 'function') {
+          await syncProWorkspaceNow({ runMigration: true, manual: true, forceRender: true });
           forceSyncBtn.disabled = false;
           forceSyncBtn.textContent = '🔄 Force Sync Now';
-          const timeEl = document.querySelector('#sync-last-time');
-          if (timeEl) timeEl.textContent = 'Just now (Synced)';
-          showToast(`✓ Workspace synchronized (${(state.properties || []).length} properties, ${(state.leads || []).length} leads).`, 'success');
-        }, 600);
+        } else {
+          setTimeout(() => {
+            forceSyncBtn.disabled = false;
+            forceSyncBtn.textContent = '🔄 Force Sync Now';
+            const timeEl = document.querySelector('#sync-last-time');
+            if (timeEl) timeEl.textContent = 'Just now (Synced)';
+            showToast(`✓ Workspace synchronized (${(state.properties || []).length} properties, ${(state.leads || []).length} leads).`, 'success');
+          }, 600);
+        }
       };
     }
 
@@ -13615,6 +15994,34 @@ Password: *${pass}*
         }
       };
     }
+
+    const e2eeQuickPill = document.querySelector('#settings-quick-e2ee-pill');
+    if (e2eeQuickPill) e2eeQuickPill.onclick = () => {
+      if (state.e2eeLocked) promptUnlockE2EEModal();
+      else if (!isE2EEEnabled()) promptEnableE2EEModal();
+      else document.querySelector('#settings-tab-nav [data-stab="SYNC_BACKUP"]')?.click();
+    };
+    const e2eeEnableBtn = document.querySelector('#e2ee-enable-btn');
+    if (e2eeEnableBtn) e2eeEnableBtn.onclick = () => promptEnableE2EEModal();
+    const e2eeUnlockBtn = document.querySelector('#e2ee-unlock-btn');
+    if (e2eeUnlockBtn) e2eeUnlockBtn.onclick = () => promptUnlockE2EEModal();
+    const e2eeLockBtn = document.querySelector('#e2ee-lock-btn');
+    if (e2eeLockBtn) e2eeLockBtn.onclick = () => {
+      lockWorkspaceE2EENow();
+      showToast('🔒 Workspace locked. Re-enter your passphrase anytime to decrypt.', 'info');
+    };
+    const e2eeDownloadKeyBtn = document.querySelector('#e2ee-download-key-btn');
+    if (e2eeDownloadKeyBtn) e2eeDownloadKeyBtn.onclick = () => {
+      const p = getSessionE2EEPass();
+      if (p) {
+        downloadE2EERecoveryFile(p);
+        showToast('🔑 Encrypted Workspace Recovery Key downloaded.', 'success');
+      } else {
+        showToast('Unlock workspace first to download active key.', 'info');
+      }
+    };
+    const e2eeDisableBtn = document.querySelector('#e2ee-disable-btn');
+    if (e2eeDisableBtn) e2eeDisableBtn.onclick = () => promptDisableE2EEModal();
 
     const exportBackupBtn = document.querySelector('#export-json-backup-btn');
     if (exportBackupBtn) {
@@ -13633,10 +16040,10 @@ Password: *${pass}*
         const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
         const dlAnchor = document.createElement('a');
         dlAnchor.href = dataStr;
-        dlAnchor.download = `brokerai-agency-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        dlAnchor.download = `brokerai-agency-backup-${toLocalDateInputValue()}.json`;
         if (typeof dlAnchor.setAttribute === 'function') {
           dlAnchor.setAttribute('href', dataStr);
-          dlAnchor.setAttribute('download', `brokerai-agency-backup-${new Date().toISOString().slice(0, 10)}.json`);
+          dlAnchor.setAttribute('download', `brokerai-agency-backup-${toLocalDateInputValue()}.json`);
         }
         document.body.appendChild(dlAnchor);
         dlAnchor.click();
@@ -13664,9 +16071,10 @@ Password: *${pass}*
               state.leads = data.leads;
               localStorage.setItem('brokerai.leads', JSON.stringify(data.leads));
             }
-            if (data.siteVisits && Array.isArray(data.siteVisits)) {
-              state.siteVisits = data.siteVisits;
-              localStorage.setItem('brokerai.siteVisits', JSON.stringify(data.siteVisits));
+            const restoredVisits = Array.isArray(data.visits) ? data.visits : (Array.isArray(data.siteVisits) ? data.siteVisits : null);
+            if (restoredVisits) {
+              state.visits = restoredVisits;
+              localStorage.setItem('brokerai.visits', JSON.stringify(restoredVisits));
             }
             if (data.followUps && Array.isArray(data.followUps)) {
               state.followUps = data.followUps;
@@ -13792,6 +16200,184 @@ Password: *${pass}*
     };
   }
 
+  function promptEnableE2EEModal() {
+    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.cssText = 'max-width:520px;width:94vw;padding:24px;background:#fff;border-radius:18px;box-sizing:border-box;';
+    const suggestedKey = generateRecoveryPassphrase();
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #f1f5f9;padding-bottom:12px;margin-bottom:14px;">
+        <div>
+          <h3 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">🔐 Enable Zero-Knowledge Encryption</h3>
+          <div style="font-size:12px;color:#64748b;">AES-256-GCM + PBKDF2-SHA256 inside your browser</div>
+        </div>
+        <button type="button" id="close-e2ee-enable" style="border:none;background:none;font-size:20px;cursor:pointer;color:#64748b;">✕</button>
+      </div>
+      <div class="notice" style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;margin-bottom:14px;">
+        <strong>Important:</strong> Neither ReBrokerAI nor Supabase stores this passphrase. If lost, encrypted cloud records cannot be recovered. Share it only with your Seat 2 agent on Pro Closer.
+      </div>
+      <form id="e2ee-enable-form" style="display:grid;gap:12px;">
+        <div class="field">
+          <label>Workspace Encryption Passphrase (min 6 characters)</label>
+          <div style="display:flex;gap:8px;">
+            <input class="input" id="e2ee-pass-input" type="text" required minlength="6" value="${esc(suggestedKey)}" style="flex:1;font-family:monospace;font-weight:700;" />
+            <button type="button" class="button secondary" id="e2ee-gen-key-btn" style="white-space:nowrap;">🎲 Generate</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="button secondary" id="e2ee-save-recovery-btn" style="font-size:12px;">📥 Download Recovery Key (.txt)</button>
+          <label style="font-size:12px;color:#334155;display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="e2ee-saved-confirm" required /> I have saved this key safely
+          </label>
+        </div>
+        <label style="font-size:12px;color:#0f172a;display:flex;align-items:center;gap:6px;cursor:pointer;background:#f8fafc;padding:8px 10px;border-radius:8px;border:1px solid #e2e8f0;">
+          <input type="checkbox" id="e2ee-enable-remember" checked />
+          <span>Remember key on this trusted device (single-time setup — no re-typing after closing browser)</span>
+        </label>
+        <div id="e2ee-enable-err" style="font-size:12px;color:#b91c1c;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" class="button secondary" id="cancel-e2ee-enable">Cancel</button>
+          <button type="submit" class="button primary" id="confirm-e2ee-enable" style="background:#059669;border-color:#059669;font-weight:800;">🛡️ Encrypt My Workspace</button>
+        </div>
+      </form>
+    `;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    modal.querySelector('#close-e2ee-enable').onclick = close;
+    modal.querySelector('#cancel-e2ee-enable').onclick = close;
+    const passEl = modal.querySelector('#e2ee-pass-input');
+    modal.querySelector('#e2ee-gen-key-btn').onclick = () => { passEl.value = generateRecoveryPassphrase(); };
+    modal.querySelector('#e2ee-save-recovery-btn').onclick = () => {
+      const val = passEl.value.trim();
+      if (val.length >= 6) {
+        downloadE2EERecoveryFile(val);
+        modal.querySelector('#e2ee-saved-confirm').checked = true;
+      }
+    };
+    modal.querySelector('#e2ee-enable-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errEl = modal.querySelector('#e2ee-enable-err');
+      const btn = modal.querySelector('#confirm-e2ee-enable');
+      btn.disabled = true;
+      btn.textContent = 'Encrypting...';
+      try {
+        const rememberDevice = !!modal.querySelector('#e2ee-enable-remember')?.checked;
+        const res = await enableWorkspaceE2EE(passEl.value.trim(), { rememberDevice });
+        close();
+        showToast(`🛡️ Workspace encrypted with AES-256-GCM!${res.cloudUploaded ? ` (${res.cloudUploaded} cloud records encrypted)` : ''}`, 'success');
+        if (typeof render === 'function') render();
+      } catch (err) {
+        errEl.style.display = 'block';
+        errEl.textContent = err?.message || 'Could not enable encryption.';
+        btn.disabled = false;
+        btn.textContent = '🛡️ Encrypt My Workspace';
+      }
+    };
+  }
+
+  function promptUnlockE2EEModal() {
+    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.cssText = 'max-width:460px;width:94vw;padding:24px;background:#fff;border-radius:18px;box-sizing:border-box;';
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #f1f5f9;padding-bottom:12px;margin-bottom:14px;">
+        <div>
+          <h3 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">🔓 Unlock Encrypted Workspace</h3>
+          <div style="font-size:12px;color:#64748b;">Enter your Agency Encryption Passphrase to decrypt your data</div>
+        </div>
+        <button type="button" id="close-e2ee-unlock" style="border:none;background:none;font-size:20px;cursor:pointer;color:#64748b;">✕</button>
+      </div>
+      <form id="e2ee-unlock-form" style="display:grid;gap:12px;">
+        <div class="field">
+          <label>Workspace Encryption Passphrase</label>
+          <input class="input" id="e2ee-unlock-pass" type="password" required placeholder="Enter your passphrase or RBA-... recovery key" style="font-family:monospace;" />
+        </div>
+        <label style="font-size:12px;color:#0f172a;display:flex;align-items:center;gap:6px;cursor:pointer;background:#f8fafc;padding:8px 10px;border-radius:8px;border:1px solid #e2e8f0;">
+          <input type="checkbox" id="e2ee-unlock-remember" checked />
+          <span>Remember key on this trusted device (stay unlocked until Sign Out)</span>
+        </label>
+        <div id="e2ee-unlock-err" style="font-size:12px;color:#b91c1c;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="button secondary" id="cancel-e2ee-unlock">Cancel</button>
+          <button type="submit" class="button primary" id="confirm-e2ee-unlock" style="background:#059669;border-color:#059669;font-weight:800;">🔓 Unlock &amp; Decrypt</button>
+        </div>
+      </form>
+    `;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    modal.querySelector('#close-e2ee-unlock').onclick = close;
+    modal.querySelector('#cancel-e2ee-unlock').onclick = close;
+    modal.querySelector('#e2ee-unlock-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errEl = modal.querySelector('#e2ee-unlock-err');
+      const btn = modal.querySelector('#confirm-e2ee-unlock');
+      btn.disabled = true;
+      btn.textContent = 'Decrypting...';
+      const rememberDevice = !!modal.querySelector('#e2ee-unlock-remember')?.checked;
+      const res = await unlockWorkspaceE2EE(modal.querySelector('#e2ee-unlock-pass').value.trim(), { rememberDevice });
+      if (res?.ok) {
+        close();
+        showToast('🛡️ Workspace unlocked & decrypted!', 'success');
+        if (typeof render === 'function') render();
+      } else {
+        errEl.style.display = 'block';
+        errEl.textContent = res?.error || 'Incorrect passphrase.';
+        btn.disabled = false;
+        btn.textContent = '🔓 Unlock & Decrypt';
+      }
+    };
+  }
+
+  function promptDisableE2EEModal() {
+    document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    const modal = document.createElement('div');
+    modal.className = 'modal';
+    modal.style.cssText = 'max-width:460px;width:94vw;padding:24px;background:#fff;border-radius:18px;box-sizing:border-box;';
+    modal.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #f1f5f9;padding-bottom:12px;margin-bottom:14px;">
+        <h3 style="margin:0;font-size:17px;font-weight:800;color:#0f172a;">Turn Off Zero-Knowledge Encryption</h3>
+        <button type="button" id="close-e2ee-disable" style="border:none;background:none;font-size:20px;cursor:pointer;color:#64748b;">✕</button>
+      </div>
+      <form id="e2ee-disable-form" style="display:grid;gap:12px;">
+        <p style="margin:0;font-size:12.5px;color:#475569;">Confirm your current Encryption Passphrase to decrypt records back to standard Supabase &amp; browser storage.</p>
+        <input class="input" id="e2ee-disable-pass" type="password" required placeholder="Current Workspace Encryption Passphrase" />
+        <div id="e2ee-disable-err" style="font-size:12px;color:#b91c1c;display:none;"></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button type="button" class="button secondary" id="cancel-e2ee-disable">Cancel</button>
+          <button type="submit" class="button primary" id="confirm-e2ee-disable" style="background:#b91c1c;border-color:#b91c1c;">Decrypt &amp; Disable</button>
+        </div>
+      </form>
+    `;
+    backdrop.appendChild(modal);
+    document.body.appendChild(backdrop);
+    const close = () => backdrop.remove();
+    modal.querySelector('#close-e2ee-disable').onclick = close;
+    modal.querySelector('#cancel-e2ee-disable').onclick = close;
+    modal.querySelector('#e2ee-disable-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const errEl = modal.querySelector('#e2ee-disable-err');
+      const res = await disableWorkspaceE2EE(modal.querySelector('#e2ee-disable-pass').value.trim());
+      if (res?.ok) {
+        close();
+        showToast('Encryption disabled and records decrypted cleanly.', 'info');
+        if (typeof render === 'function') render();
+      } else {
+        errEl.style.display = 'block';
+        errEl.textContent = res?.error || 'Incorrect passphrase.';
+      }
+    };
+  }
+
   function letterheadModal(s) {
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop').forEach(b => b.remove());
     const settings = s || state.agencySettings || defaultAgencySettings || {
@@ -13879,6 +16465,192 @@ Would you like to schedule a private walkthrough this evening?
   // ==========================================================================
   // MODULE 6: MAGIC WHATSAPP LISTING PARSER & CRM DEAL CONVERTER
   // ==========================================================================
+  const THANE_MICRO_MARKETS = [
+    { name: 'Pokhran Road 1', patterns: [/pokhran\s*(?:road|rd)?\s*[-\s]?1\b/i, /pokhran\s*one\b/i, /pokharan\s*(?:road|rd)?\s*[-\s]?1\b/i] },
+    { name: 'Pokhran Road 2', patterns: [/pokhran\s*(?:road|rd)?\s*[-\s]?2\b/i, /pokhran\s*two\b/i, /pokharan\s*(?:road|rd)?\s*[-\s]?2\b/i] },
+    { name: 'Ghodbunder Road', patterns: [/ghodbunder(?:\s*(?:road|rd))?/i, /\bg\.?\s*b\.?\s*(?:road|rd)\b/i] },
+    { name: 'Hiranandani Estate', patterns: [/hiranandani\s*(?:estate|est\.?)/i, /\bh\.?\s*estate\b/i, /hiranandani\s*,?\s*thane/i] },
+    { name: 'Anand Nagar', patterns: [/anand\s*nagar/i] },
+    { name: 'Kasarvadavali', patterns: [/kasarvadavali|kasarwadavali|kasarvadavli|kasar\s*vadavali|kasarwadavli/i] },
+    { name: 'Manpada', patterns: [/manpada/i] },
+    { name: 'Waghbil', patterns: [/waghbil(?:\s*naka)?/i] },
+    { name: 'Brahmand', patterns: [/brahmand|brahmanand/i] },
+    { name: 'Kolshet Road', patterns: [/kolshet(?:\s*(?:road|rd))?/i] },
+    { name: 'Balkum', patterns: [/balkum/i] },
+    { name: 'Majiwada', patterns: [/majiwada(?:\s*junction)?/i] },
+    { name: 'Vasant Vihar', patterns: [/vasant\s*vihar/i] },
+    { name: 'Naupada', patterns: [/naupada/i] },
+    { name: 'Panchpakhadi', patterns: [/panch\s*pakhadi|panchpakhadi|panchpakadi|panchpakhdi/i] },
+    { name: 'Teen Hath Naka', patterns: [/teen\s*ha?ath\s*naka|3\s*hath\s*naka/i] },
+    { name: 'Wagle Estate', patterns: [/wagle\s*(?:estate|industrial|midc)/i] },
+    { name: 'Kapurbawdi', patterns: [/kapurbawdi|kapur\s*bawdi|kapoorbawdi/i] },
+    { name: 'Dongripada', patterns: [/dongri\s*pada|dongripada/i] },
+    { name: 'Owale', patterns: [/\bowale\b|\bovale\b/i] }
+  ];
+
+  const THANE_SOCIETIES = [
+    { name: 'Lodha Amara', defaultLocality: 'Kolshet Road, Thane West', patterns: [/lodha\s*amara/i, /\bamara\b(?=.*\b(thane|kolshet)\b)/i] },
+    { name: 'Kalpataru Immensa', defaultLocality: 'Kolshet Road, Thane West', patterns: [/kalpataru\s*immensa|\bimmensa\b/i] },
+    { name: 'Everest World', defaultLocality: 'Kolshet Road, Thane West', patterns: [/everest\s*world/i] },
+    { name: 'Piramal Vaikunth', defaultLocality: 'Balkum, Thane West', patterns: [/piramal\s*vaikunth|\bvaikunth\b/i] },
+    { name: 'Runwal Eirene', defaultLocality: 'Balkum, Thane West', patterns: [/runwal\s*eirene|\beirene\b/i] },
+    { name: 'Raymond Ten X', defaultLocality: 'Pokhran Road 1, Thane West', patterns: [/raymond\s*(?:ten\s*x|tenx|10x)|ten\s*x\s*habitat/i] },
+    { name: 'Raymond Address', defaultLocality: 'Pokhran Road 1, Thane West', patterns: [/raymond\s*address|address\s*by\s*gs/i] },
+    { name: 'Kalpataru Tarangan', defaultLocality: 'Majiwada, Thane West', patterns: [/kalpataru\s*tarangan|\btarangan\b/i] },
+    { name: 'Rustomjee Urbania', defaultLocality: 'Majiwada, Thane West', patterns: [/rustomjee\s*urbania|\burbania\b/i] },
+    { name: 'Rodas Enclave', defaultLocality: 'Hiranandani Estate, Thane West', patterns: [/rodas\s*enclave|\brodas\b/i] },
+    { name: 'Lok Puram', defaultLocality: 'Vasant Vihar, Thane West', patterns: [/lok\s*puram|\blokpuram\b/i] }
+  ];
+
+  function parseThaneWhatsAppListing(raw) {
+    if (!raw || !raw.trim()) return null;
+    const txt = raw;
+
+    // 1. Detect BHK
+    let bhk = 2;
+    let hasExplicitBhk = false;
+    const bhkMatch = txt.match(/(\d+)\s*(?:bhk|bed|bedroom)/i);
+    if (bhkMatch) {
+      bhk = parseInt(bhkMatch[1], 10);
+      hasExplicitBhk = true;
+    } else if (/1\s*rk|studio/i.test(txt)) {
+      bhk = 1;
+      hasExplicitBhk = true;
+    }
+
+    // 2. Detect Listing Type
+    const isRent = /rent|lease|deposit|per month|\/mo|\/month|bachelor/i.test(txt) && !/\bsale\b|\bresale\b|\bbuy\b/i.test(txt);
+    const listingType = isRent ? 'RENT' : 'SALE';
+
+    // 3. Detect Price
+    let price = isRent ? 45000 : 12500000;
+    const crMatch = txt.match(/₹?\s*(\d+(?:\.\d+)?)\s*(?:cr|crore|cr\.)/i);
+    const lkMatch = txt.match(/₹?\s*(\d+(?:\.\d+)?)\s*(?:l|lac|lacs|lakh|lakhs)/i);
+    const kMatch = txt.match(/₹?\s*(\d+(?:\.\d+)?)\s*(?:k|thousand)/i);
+
+    if (crMatch) price = Math.round(parseFloat(crMatch[1]) * 10000000);
+    else if (lkMatch) price = Math.round(parseFloat(lkMatch[1]) * 100000);
+    else if (kMatch) price = Math.round(parseFloat(kMatch[1]) * 1000);
+    else {
+      const numMatch = txt.match(/₹\s*([0-9,]+)/);
+      if (numMatch) {
+        const val = parseInt(numMatch[1].replace(/,/g, ''), 10);
+        if (val > 0) price = val;
+      }
+    }
+
+    // 4. Detect Carpet Area
+    let area = bhk === 1 ? 480 : (bhk === 2 ? 780 : 1250);
+    const areaMatch = txt.match(/(\d{3,5})\s*(?:sq\.?\s*ft|sqft|sq\s*feet|carpet)/i);
+    if (areaMatch) area = parseInt(areaMatch[1], 10);
+
+    // 5. Thane-Aware Micro-Market & Associated Society Recognition (no false Mumbai fallback)
+    const matchedMarket = THANE_MICRO_MARKETS.find(m => m.patterns.some(rx => rx.test(txt))) || null;
+    const matchedSociety = THANE_SOCIETIES.find(s => s.patterns.some(rx => rx.test(txt))) || null;
+
+    let society = '';
+    let location = '';
+    let ambiguousLocation = false;
+
+    if (matchedSociety && matchedMarket) {
+      society = matchedSociety.name;
+      location = `${matchedMarket.name}, Thane West`;
+    } else if (matchedSociety) {
+      society = matchedSociety.name;
+      location = matchedSociety.defaultLocality;
+    } else if (matchedMarket) {
+      society = '';
+      location = `${matchedMarket.name}, Thane West`;
+    } else if (/pali\s*hill|bandra\b/i.test(txt)) {
+      society = /pali\s*hill/i.test(txt) ? 'Pali Hill Residency' : 'Bandra West Residency';
+      location = 'Bandra West, Mumbai';
+    } else if (/powai|castle\s*rock|hiranandani\s*gardens/i.test(txt)) {
+      society = /castle\s*rock/i.test(txt) ? 'Castle Rock' : 'Hiranandani Gardens';
+      location = 'Hiranandani Gardens, Powai, Mumbai';
+    } else if (/\b(andheri|worli|juhu|dadar|lower\s*parel|malad|goregaon|borivali|kandivali|chembur|wadala|prabhadevi)\b/i.test(txt)) {
+      const mMatch = txt.match(/\b(andheri(?:\s*(?:west|east))?|worli|juhu|dadar|lower\s*parel|malad|goregaon|borivali|kandivali|chembur|wadala|prabhadevi)\b/i);
+      society = '';
+      location = `${mMatch[1].trim()}, Mumbai`;
+    } else if (/\bthane\b/i.test(txt)) {
+      society = '';
+      location = 'Thane (Locality Unspecified)';
+      ambiguousLocation = true;
+    } else {
+      society = '';
+      location = 'Unspecified Location';
+      ambiguousLocation = true;
+    }
+
+    // 6. Direct Owner vs Co-Broker / CP vs Unknown Classification
+    const isCoBroker = /\b(co[\s-]?brok(?:e|er)?|side\s*by\s*side|sbs|cp\s*inventory|channel\s*partner|broker\s*inventory|via\s*broker|from\s*broker|call\s*broker|client\s*side\s*only|only\s*for\s*direct\s*client|50[\s/-]*50\s*brokerage)\b/i.test(txt);
+    const isDirectOwner = !isCoBroker && /\b(direct\s*owner|owner\s*direct|owner\s*listing|owner\s*property|owner\s*flat|from\s*owner|direct\s*only|no\s*brokerage|owner\s*contact)\b/i.test(txt);
+
+    const sourceType = isCoBroker ? 'CO_BROKER' : (isDirectOwner ? 'DIRECT_OWNER' : 'UNKNOWN');
+
+    let phone = '';
+    const phoneMatch = txt.match(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}/);
+    if (phoneMatch) phone = phoneMatch[0].trim();
+
+    let extractedBrokerName = '';
+    const nameMatch = txt.match(/(?:broker|agent|cp|contact|from)\s*[:\-]\s*([A-Za-z][A-Za-z\s.]{1,28})/i);
+    if (nameMatch) {
+      extractedBrokerName = nameMatch[1].split(/\n|\r|\||,/)[0].replace(/\s+/g, ' ').trim();
+    }
+
+    const sourceBrokerName = sourceType === 'CO_BROKER' ? (extractedBrokerName || 'External Co-Broker / CP') : '';
+    const sourceBrokerPhone = sourceType === 'CO_BROKER' ? phone : '';
+    const ownerName = sourceType === 'DIRECT_OWNER' ? (extractedBrokerName || 'Direct Property Owner') : null;
+    const ownerPhone = sourceType === 'DIRECT_OWNER' ? (phone || null) : null;
+
+    // 7. Furnishing & Amenities
+    let furnishing = 'SEMI_FURNISHED';
+    if (/fully\s*furnished|italian marble/i.test(txt)) furnishing = 'FURNISHED';
+    else if (/unfurnished|raw|bare shell/i.test(txt)) furnishing = 'UNFURNISHED';
+
+    const amenities = [];
+    if (/pool|swimming/i.test(txt)) amenities.push('Swimming Pool');
+    if (/gym|fitness/i.test(txt)) amenities.push('Gymnasium');
+    if (/clubhouse|club/i.test(txt)) amenities.push('Clubhouse');
+    if (/parking|car park|stilt|puzzle|stack/i.test(txt)) amenities.push('Covered Parking');
+    if (/security|24\/7/i.test(txt)) amenities.push('24/7 Security');
+    if (/garden|park|hills/i.test(txt)) amenities.push('Landscaped Garden');
+    if (/power backup|generator/i.test(txt)) amenities.push('Power Backup');
+    if (!amenities.length) amenities.push('Gated Security', 'Lift Access');
+
+    const title = society
+      ? `${bhk} BHK at ${society}`
+      : (ambiguousLocation ? `${hasExplicitBhk ? bhk + ' BHK ' : ''}Property (${location})` : `${bhk} BHK in ${location.replace(', Thane West', '')}`);
+
+    return {
+      id: Date.now(),
+      title,
+      bhk,
+      area,
+      price,
+      listingType,
+      propertyCategory: /\b(office|shop|showroom|commercial|godown)\b/i.test(txt) ? 'COMMERCIAL' : 'RESIDENTIAL',
+      society,
+      location,
+      ambiguousLocation,
+      furnishing,
+      amenities,
+      contact: phone || '—',
+      ownerName,
+      ownerPhone,
+      sourceType,
+      sourceBrokerName,
+      sourceBrokerPhone,
+      listingSource: 'WhatsApp Message Parser',
+      originalListingSource: 'WhatsApp Message Parser',
+      parking: /stilt/i.test(txt) ? 1 : (/parking|car park/i.test(txt) ? 1 : 0),
+      parkingType: /puzzle/i.test(txt) ? 'PUZZLE' : (/stack/i.test(txt) ? 'STACK' : (/stilt/i.test(txt) ? 'STILT' : '')),
+      possessionStatus: /under construction/i.test(txt) ? 'UNDER_CONSTRUCTION' : 'READY_TO_MOVE',
+      rawText: txt,
+      status: 'AVAILABLE',
+      updatedAt: new Date().toISOString()
+    };
+  }
+  window.parseThaneWhatsAppListing = parseThaneWhatsAppListing;
 
   function magicWhatsAppParserModal(initialText = '') {
     const caps = getPlanCapabilities();
@@ -13949,6 +16721,9 @@ Immediate possession. Call broker: 9833445566`
     ];
 
     function extractListingData(raw) {
+      if (isProCloserUser() && typeof parseThaneWhatsAppListing === 'function') {
+        return parseThaneWhatsAppListing(raw);
+      }
       if (!raw || !raw.trim()) return null;
       const txt = raw;
 
@@ -14128,9 +16903,42 @@ Immediate possession. Call broker: 9833445566`
               </div>
               <div>
                 <div style="font-size:10px;font-weight:750;color:#64748b;text-transform:uppercase;">Contact</div>
-                <div style="font-size:13px;font-weight:750;color:#2563eb;">${esc(parsedResult.contact)}</div>
+                <div style="font-size:13px;font-weight:750;color:#2563eb;">${esc(state.clientMode ? privacyPhone(parsedResult.contact) : parsedResult.contact)}</div>
               </div>
             </div>
+
+            ${isProCloserUser() ? `
+              <!-- PRO CLOSER: EDITABLE SOURCE CLASSIFICATION & AMBIGUITY GUARD -->
+              <div style="background:#ffffff;border:1px solid #cbd5e1;border-radius:10px;padding:12px;margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;">
+                  <span style="font-size:11.5px;font-weight:800;color:#0f172a;">Inventory Source Classification (Editable)</span>
+                  ${privacyInventorySourceBadge(parsedResult)}
+                </div>
+                ${parsedResult.ambiguousLocation ? `<div class="notice" style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:11.5px;padding:6px 10px;margin-bottom:8px;">⚠️ Exact society/micro-market not stated in message — kept unspecified instead of assuming Mumbai/building.</div>` : ''}
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;">
+                  <div>
+                    <label style="font-size:10.5px;font-weight:700;color:#475569;display:block;margin-bottom:3px;">Inventory Source Type</label>
+                    <select id="parser-source-type" class="select" style="font-size:12px;padding:6px 8px;">
+                      <option value="DIRECT_OWNER" ${parsedResult.sourceType === 'DIRECT_OWNER' ? 'selected' : ''}>Direct Owner</option>
+                      <option value="CO_BROKER" ${parsedResult.sourceType === 'CO_BROKER' ? 'selected' : ''}>Co-Broker / CP Inventory</option>
+                      <option value="UNKNOWN" ${(!parsedResult.sourceType || parsedResult.sourceType === 'UNKNOWN') ? 'selected' : ''}>Unknown / Unverified Source</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style="font-size:10.5px;font-weight:700;color:#475569;display:block;margin-bottom:3px;">Source Broker Name</label>
+                    <input id="parser-source-broker-name" class="input" style="font-size:12px;padding:6px 8px;" placeholder="e.g. Rajesh CP" value="${esc(parsedResult.sourceBrokerName || '')}" />
+                  </div>
+                  <div>
+                    <label style="font-size:10.5px;font-weight:700;color:#475569;display:block;margin-bottom:3px;">Source Broker Contact</label>
+                    <input id="parser-source-broker-phone" class="input" style="font-size:12px;padding:6px 8px;" placeholder="+91 98..." value="${esc(state.clientMode ? privacyPhone(parsedResult.sourceBrokerPhone || '') : (parsedResult.sourceBrokerPhone || ''))}" ${state.clientMode ? 'readonly' : ''} />
+                  </div>
+                  <div>
+                    <label style="font-size:10.5px;font-weight:700;color:#475569;display:block;margin-bottom:3px;">Original Listing Source</label>
+                    <input id="parser-original-source" class="input" style="font-size:12px;padding:6px 8px;" value="${esc(parsedResult.originalListingSource || 'WhatsApp Message Parser')}" />
+                  </div>
+                </div>
+              </div>
+            ` : ''}
 
             <!-- AMENITIES CHIPS -->
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;">
@@ -14183,11 +16991,28 @@ Immediate possession. Call broker: 9833445566`
       const addInvBtn = modal.querySelector('#parser-add-inventory-btn');
       if (addInvBtn && parsedResult) {
         addInvBtn.onclick = () => {
-          if (!state.properties) state.properties = (typeof demoProperties !== 'undefined' ? [...demoProperties] : []);
+          if (isProCloserUser()) {
+            const st = modal.querySelector('#parser-source-type')?.value;
+            const sbn = modal.querySelector('#parser-source-broker-name')?.value?.trim();
+            const sbp = modal.querySelector('#parser-source-broker-phone')?.value?.trim();
+            const ols = modal.querySelector('#parser-original-source')?.value?.trim();
+            if (st) parsedResult.sourceType = st;
+            parsedResult.sourceBrokerName = sbn || '';
+            if (!state.clientMode && sbp !== undefined) parsedResult.sourceBrokerPhone = sbp;
+            if (ols) {
+              parsedResult.originalListingSource = ols;
+              parsedResult.listingSource = ols;
+            }
+            parsedResult.updatedAt = new Date().toISOString();
+          }
+          if (!state.properties) state.properties = (state.demo && typeof demoProperties !== 'undefined' ? [...demoProperties] : []);
           state.properties.unshift(parsedResult);
           try {
             localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
           } catch(e) {}
+          if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
+            pushProRecordToCloud('properties', parsedResult);
+          }
           close();
           if (typeof showToast === 'function') showToast('✨ Property successfully added to Inventory!', 'success');
           state.page = 'properties';
@@ -14239,37 +17064,40 @@ Immediate possession. Call broker: 9833445566`
 
   async function commissionsView() {
     const caps = getPlanCapabilities();
-    if (caps.planId !== 'agency') {
-      mountView(planUpgradeWall('Agency Elite', 'Commission Splits Ledger & 18% GST Invoicing'), 'Commission Splits · Upgrade Required', 'commissions');
+    if (!caps.commissionLedger || caps.planId === 'starter') {
+      mountView(planUpgradeWall('Pro Closer', 'Commission Splits Ledger & 50/50 Agent Payout Tracking'), 'Commission Splits · Upgrade Required', 'commissions');
       const btn = document.querySelector('#upgrade-wall-switch-btn');
       if (btn) btn.onclick = () => { window.location.hash = '#/pricing'; };
       return;
     }
-  
-    app.innerHTML = layout(`${pageHeader('Commissions & Brokerage Splits', state.demo ? 'Demo preview — Agency revenue splits, agent payouts, and official GST brokerage invoicing.' : 'Track expected brokerage, realized revenues, internal agent splits, and tax invoicing.', `
+
+    const canGstInvoice = !!caps.gstTdsInvoicing;
+    const isPro = caps.planId === 'pro';
+
+    app.innerHTML = layout(`${pageHeader('Commissions & Brokerage Splits', state.demo ? 'Demo preview — Agency revenue splits, agent payouts, and official GST brokerage invoicing.' : (isPro ? 'Pro Closer Ledger: Track expected brokerage, realized revenues, and 50/50 agent splits across your 2-seat desk.' : 'Track expected brokerage, realized revenues, internal agent splits, and tax invoicing.'), `
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         <div class="view-switcher">
           <button class="view-btn ${state.commissionsViewMode === 'cards' ? 'active' : ''}" id="comm-mode-cards-btn">⊞ Split Cards</button>
           <button class="view-btn ${state.commissionsViewMode === 'table' ? 'active' : ''}" id="comm-mode-table-btn">☰ Ledger Table</button>
         </div>
         <button class="button primary" id="add-comm-btn">＋ Record Commission</button>
-        <button class="button hero-btn" id="comm-invoice-btn" style="background:#165dff;color:#fff;">🧾 Generate Invoice</button>
+        ${canGstInvoice ? `<button class="button hero-btn" id="comm-invoice-btn" style="background:#165dff;color:#fff;">🧾 Generate Invoice</button>` : `<span class="badge" style="background:#f8fafc;color:#475569;border:1px solid #cbd5e1;font-size:11px;">50/50 Split Ledger Active · 18% GST Invoicing in Agency Elite</span>`}
       </div>`)}
 
       <!-- REVENUE & PAYOUT KPIS -->
       <div class="cards" style="margin-bottom:20px;">
-        <article class="metric"><div class="metric-label">Expected Pipeline Gross</div><div class="metric-value" id="comm-stat-expected" style="color:#165dff;">₹5,87,500</div><div class="metric-note">Total active brokerage</div></article>
-        <article class="metric"><div class="metric-label">Realized / Collected</div><div class="metric-value" id="comm-stat-realized" style="color:#047857;">₹48,000</div><div class="metric-note">Received this month</div></article>
-        <article class="metric"><div class="metric-label">Invoicing / Due</div><div class="metric-value" id="comm-stat-due" style="color:#b45309;">₹2,72,500</div><div class="metric-note">Pending client payout</div></article>
-        <article class="metric"><div class="metric-label">Agent Payout Pool</div><div class="metric-value" id="comm-stat-agent">₹1,74,550</div><div class="metric-note">Internal team splits</div></article>
+        <article class="metric"><div class="metric-label">Expected Pipeline Gross</div><div class="metric-value" id="comm-stat-expected" style="color:#165dff;">₹0</div><div class="metric-note">Total active brokerage</div></article>
+        <article class="metric"><div class="metric-label">Realized / Collected</div><div class="metric-value" id="comm-stat-realized" style="color:#047857;">₹0</div><div class="metric-note">Received this month</div></article>
+        <article class="metric"><div class="metric-label">Invoicing / Due</div><div class="metric-value" id="comm-stat-due" style="color:#b45309;">₹0</div><div class="metric-note">Pending client payout</div></article>
+        <article class="metric"><div class="metric-label">Agent Payout Pool</div><div class="metric-value" id="comm-stat-agent">₹0</div><div class="metric-note">Internal team splits</div></article>
       </div>
 
       <!-- CATEGORY FILTER TABS -->
       <div class="filter-tabs" id="comm-category-tabs">
-        <button class="filter-tab ${state.commissionsCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Records (4)</button>
-        <button class="filter-tab ${state.commissionsCategory === 'RECEIVED' ? 'active' : ''}" data-cat="RECEIVED">💵 Received / Settled (1)</button>
-        <button class="filter-tab ${state.commissionsCategory === 'PENDING_INVOICE' ? 'active' : ''}" data-cat="PENDING_INVOICE">⏳ Invoicing / Pending (2)</button>
-        <button class="filter-tab ${state.commissionsCategory === 'EXPECTED' ? 'active' : ''}" data-cat="EXPECTED">⚡ Expected Pipeline (1)</button>
+        <button class="filter-tab ${state.commissionsCategory === 'ALL' ? 'active' : ''}" data-cat="ALL">All Records (0)</button>
+        <button class="filter-tab ${state.commissionsCategory === 'RECEIVED' ? 'active' : ''}" data-cat="RECEIVED">💵 Received / Settled (0)</button>
+        <button class="filter-tab ${state.commissionsCategory === 'PENDING_INVOICE' ? 'active' : ''}" data-cat="PENDING_INVOICE">⏳ Invoicing / Pending (0)</button>
+        <button class="filter-tab ${state.commissionsCategory === 'EXPECTED' ? 'active' : ''}" data-cat="EXPECTED">⚡ Expected Pipeline (0)</button>
       </div>
 
       <div class="filters">
@@ -14282,8 +17110,6 @@ Immediate possession. Call broker: 9833445566`
         </select>
         <select class="select" id="comm-agent-filter">
           <option value="">All Agents</option>
-          <option value="Aarav Mehta">Aarav Mehta</option>
-          <option value="Sana Khan">Sana Khan</option>
         </select>
       </div>
 
@@ -14327,6 +17153,17 @@ Immediate possession. Call broker: 9833445566`
         : getStoredCommissions();
       state.commissions = list;
 
+      if (agentFilter) {
+        const currentAgent = agentFilter.value;
+        const rosterAgents = (typeof getStoredTeamRoster === 'function' ? getStoredTeamRoster() : []).map(m => m?.name).filter(Boolean);
+        const commAgents = list.map(c => c?.agentName).filter(Boolean);
+        const agentNames = [...new Set([...rosterAgents, ...commAgents])].sort((a, b) => a.localeCompare(b));
+        agentFilter.innerHTML = `<option value="">All Agents</option>` + agentNames.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+        if (currentAgent && agentNames.includes(currentAgent)) {
+          agentFilter.value = currentAgent;
+        }
+      }
+
       const q = (searchInput?.value || '').toLowerCase();
       const st = statusFilter?.value || '';
       const ag = agentFilter?.value || '';
@@ -14348,6 +17185,15 @@ Immediate possession. Call broker: 9833445566`
       const totalRealized = list.filter(c => c.status === 'RECEIVED').reduce((acc, c) => acc + (c.grossBrokerage || 0), 0);
       const totalDue = list.filter(c => c.status === 'PENDING_INVOICE').reduce((acc, c) => acc + (c.grossBrokerage || 0), 0);
       const totalAgent = list.reduce((acc, c) => acc + (c.agentShareAmount || 0), 0);
+
+      const tabAll = document.querySelector('#comm-category-tabs [data-cat="ALL"]');
+      const tabRec = document.querySelector('#comm-category-tabs [data-cat="RECEIVED"]');
+      const tabPend = document.querySelector('#comm-category-tabs [data-cat="PENDING_INVOICE"]');
+      const tabExp = document.querySelector('#comm-category-tabs [data-cat="EXPECTED"]');
+      if (tabAll) tabAll.textContent = `All Records (${list.length})`;
+      if (tabRec) tabRec.textContent = `💵 Received / Settled (${list.filter(c => c.status === 'RECEIVED').length})`;
+      if (tabPend) tabPend.textContent = `⏳ Invoicing / Pending (${list.filter(c => c.status === 'PENDING_INVOICE').length})`;
+      if (tabExp) tabExp.textContent = `⚡ Expected Pipeline (${list.filter(c => c.status === 'EXPECTED').length})`;
 
       const statExp = document.querySelector('#comm-stat-expected');
       const statReal = document.querySelector('#comm-stat-realized');
@@ -14426,7 +17272,7 @@ Immediate possession. Call broker: 9833445566`
 
                   <div class="vault-card-footer">
                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button class="btn-act primary" data-comm-invoice="${c.id}">🧾 Invoice</button>
+                      ${canGstInvoice ? `<button class="btn-act primary" data-comm-invoice="${c.id}">🧾 Invoice</button>` : ''}
                       <button class="btn-act wa" data-comm-wa="${c.id}">💬 WhatsApp</button>
                       ${!isReceived ? `<button class="btn-act" data-comm-settle="${c.id}" style="background:#ecfdf5;color:#047857;border-color:#a7f3d0;">✓ Settle</button>` : ''}
                     </div>
@@ -14489,9 +17335,10 @@ Immediate possession. Call broker: 9833445566`
                       </td>
                       <td>
                         <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                          <button class="btn-act primary" data-comm-invoice="${c.id}">🧾 Invoice</button>
+                          ${canGstInvoice ? `<button class="btn-act primary" data-comm-invoice="${c.id}">🧾 Invoice</button>` : ''}
                           <button class="btn-act wa" data-comm-wa="${c.id}">💬 WhatsApp</button>
                           ${!isReceived ? `<button class="btn-act" data-comm-settle="${c.id}" style="background:#ecfdf5;color:#047857;border-color:#a7f3d0;">✓</button>` : ''}
+                          <button class="link-button" data-comm-edit="${c.id}" style="font-size:11px;">Edit</button>
                         </div>
                       </td>
                     </tr>
@@ -14523,10 +17370,14 @@ Immediate possession. Call broker: 9833445566`
       feed.querySelectorAll('[data-comm-settle]').forEach(btn => {
         btn.onclick = () => {
           const cId = Number(btn.dataset.commSettle);
-          const comm = list.find(x => x.id === cId);
+          const comm = list.find(x => String(x.id) === String(cId) || x.id === cId);
           if (comm) {
             comm.status = 'RECEIVED';
+            comm.updatedAt = new Date().toISOString();
             localStorage.setItem('brokerai.commissions', JSON.stringify(state.commissions));
+            if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
+              pushProRecordToCloud('commissions', comm);
+            }
             showToast(`✅ Brokerage payment of ₹${(comm.grossBrokerage || 0).toLocaleString('en-IN')} marked as RECEIVED and settled!`, 'success');
             loadCommissions();
           }
@@ -14561,7 +17412,7 @@ Immediate possession. Call broker: 9833445566`
       grossBrokerage: 187500,
       status: 'PENDING_INVOICE',
       invoiceNumber: 'INV-2026-088',
-      invoiceDate: new Date().toISOString().slice(0, 10),
+      invoiceDate: toLocalDateInputValue(),
       paymentDueDate: 'Within 7 Days'
     };
     comm = comm || (state.commissions && state.commissions[0]) || defaultComm;
@@ -14593,7 +17444,7 @@ Immediate possession. Call broker: 9833445566`
         </div>
         <div style="text-align:right;">
           <div><strong>Invoice #:</strong> ${esc(comm.invoiceNumber || 'INV-2026-088')}</div>
-          <div><strong>Date:</strong> ${comm.invoiceDate || new Date().toISOString().slice(0,10)}</div>
+          <div><strong>Date:</strong> ${comm.invoiceDate || toLocalDateInputValue()}</div>
           <div><strong>Payment Due:</strong> ${comm.paymentDueDate || 'Within 7 Days'}</div>
           <div><strong>Status:</strong> <span class="badge ${comm.status === 'RECEIVED' ? 'cold' : 'warm'}">${esc(comm.status)}</span></div>
         </div>
@@ -14706,6 +17557,12 @@ Best regards,
         : null;
 
     let deals = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
+    const isPro = isProCloserUser();
+    const defaultCompShare = commObj?.companySharePercent ?? (isPro ? 50 : 70);
+    const defaultAgentShare = commObj?.agentSharePercent ?? (isPro ? 50 : 30);
+    const proTeamNames = isPro
+      ? [...new Set([state.user?.fullName, ...getStoredTeamRoster().map(m => m?.name)].filter(Boolean))]
+      : [];
 
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
@@ -14715,7 +17572,7 @@ Best regards,
       <div class="drawer-head">
         <div>
           <h2 class="panel-title">${commObj ? 'Edit Commission Record' : 'Record Brokerage Commission'}</h2>
-          <div class="subtle">Track gross brokerage, agency-agent split, and invoice details.</div>
+          <div class="subtle">Track gross brokerage, agency-agent split, and payout details.</div>
         </div>
         <button class="close">×</button>
       </div>
@@ -14733,19 +17590,28 @@ Best regards,
             </div>
             <div class="field">
               <label>Gross Brokerage (₹)</label>
-              <input class="input" name="grossBrokerage" type="number" required value="${commObj?.grossBrokerage || ''}" placeholder="e.g. 187500" />
+              <input class="input" id="comm-gross-input" name="grossBrokerage" type="number" required value="${commObj?.grossBrokerage || ''}" placeholder="e.g. 187500" />
             </div>
             <div class="field">
-              <label>Company Share (%)</label>
-              <input class="input" name="companySharePercent" type="number" value="${commObj?.companySharePercent || 70}" />
+              <label style="display:flex;justify-content:space-between;align-items:center;">
+                <span>Company / Main Broker Share (%)</span>
+                ${isPro ? `<button type="button" id="comm-preset-5050" style="border:1px solid #cbd5e1;background:#f8fafc;border-radius:6px;padding:1px 7px;font-size:10.5px;font-weight:750;color:#1d4ed8;cursor:pointer;">50/50 Split</button>` : ''}
+              </label>
+              <input class="input" id="comm-comp-pct" name="companySharePercent" type="number" min="0" max="100" value="${defaultCompShare}" />
             </div>
             <div class="field">
-              <label>Agent Share (%)</label>
-              <input class="input" name="agentSharePercent" type="number" value="${commObj?.agentSharePercent || 30}" />
+              <label>Agent / Co-Closer Share (%)</label>
+              <input class="input" id="comm-agent-pct" name="agentSharePercent" type="number" min="0" max="100" value="${defaultAgentShare}" />
             </div>
+            ${isPro ? `
+              <div class="field full" id="pro-split-live-preview" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;font-size:12px;color:#334155;">
+                Split Preview: <strong>Main Broker ₹0</strong> · <strong>Partner Agent ₹0</strong>
+              </div>
+            ` : ''}
             <div class="field">
               <label>Assigned Agent Name</label>
-              <input class="input" name="agentName" value="${commObj?.agentName || state.user?.fullName || 'Aarav Mehta'}" />
+              <input class="input" name="agentName" ${isPro ? 'list="pro-team-agents-datalist"' : ''} value="${esc(commObj?.agentName || state.user?.fullName || 'Aarav Mehta')}" />
+              ${isPro ? `<datalist id="pro-team-agents-datalist">${proTeamNames.map(n => `<option value="${esc(n)}"></option>`).join('')}</datalist>` : ''}
             </div>
             <div class="field">
               <label>Payment Status</label>
@@ -14756,21 +17622,22 @@ Best regards,
               </select>
             </div>
             <div class="field">
-              <label>Invoice Number</label>
+              <label>Reference / Invoice Number</label>
               <input class="input" name="invoiceNumber" value="${commObj?.invoiceNumber || `INV-2026-0${Math.floor(10 + Math.random()*90)}`}" />
             </div>
             <div class="field">
               <label>Payment Due Date</label>
-              <input class="input" name="paymentDueDate" type="date" value="${commObj?.paymentDueDate || new Date(Date.now() + 14*86400000).toISOString().slice(0,10)}" />
+              <input class="input" name="paymentDueDate" type="date" value="${commObj?.paymentDueDate || toLocalDateInputValue(new Date(Date.now() + 14*86400000))}" />
             </div>
             <div class="field full">
               <label>Notes & Settlement Remarks</label>
-              <textarea class="input" name="notes" placeholder="e.g. Invoiced to builder, 50% on token and 50% on registration...">${commObj?.notes || ''}</textarea>
+              <textarea class="input" name="notes" placeholder="e.g. Invoiced to builder, 50% on token and 50% on registration...">${esc(commObj?.notes || '')}</textarea>
             </div>
           </div>
         </div>
       </form>
       <div class="form-actions">
+        ${(commObj && isPro) ? `<button type="button" class="button secondary" id="delete-comm-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;">🗑 Delete</button>` : ''}
         <button class="button secondary" id="cancel-comm">Cancel</button>
         <button class="button primary" id="save-comm-btn">${commObj ? 'Update Commission' : 'Save Commission'}</button>
       </div>`;
@@ -14779,13 +17646,65 @@ Best regards,
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
     if (drawer.querySelector('#cancel-comm')) drawer.querySelector('#cancel-comm').onclick = close;
+    const delCommBtn = drawer.querySelector('#delete-comm-btn');
+    if (delCommBtn && commObj) {
+      delCommBtn.onclick = async () => {
+        await deleteProRecord('commissions', commObj.id);
+        showToast('🗑 Commission record deleted & synced.', 'success');
+        close();
+        if (state.page === 'commissions') commissionsView();
+        else render();
+      };
+    }
+
+    if (isPro) {
+      const grossEl = drawer.querySelector('#comm-gross-input');
+      const compEl = drawer.querySelector('#comm-comp-pct');
+      const agentEl = drawer.querySelector('#comm-agent-pct');
+      const previewEl = drawer.querySelector('#pro-split-live-preview');
+      const updateSplitPreview = () => {
+        const g = Number(grossEl?.value) || 0;
+        const cp = Math.max(0, Math.min(100, Number(compEl?.value) || 0));
+        const ap = Math.max(0, Math.min(100, Number(agentEl?.value) || 0));
+        const compAmt = Math.round(g * (cp / 100));
+        const agentAmt = Math.round(g * (ap / 100));
+        if (previewEl) {
+          previewEl.innerHTML = `50/50 &amp; Custom Split Preview: <strong>Main Broker (${cp}%): ₹${compAmt.toLocaleString('en-IN')}</strong> · <strong>Agent (${ap}%): ₹${agentAmt.toLocaleString('en-IN')}</strong>`;
+        }
+      };
+      if (compEl && agentEl) {
+        compEl.oninput = () => {
+          const val = Math.max(0, Math.min(100, Number(compEl.value) || 0));
+          agentEl.value = String(100 - val);
+          updateSplitPreview();
+        };
+        agentEl.oninput = () => {
+          const val = Math.max(0, Math.min(100, Number(agentEl.value) || 0));
+          compEl.value = String(100 - val);
+          updateSplitPreview();
+        };
+      }
+      if (grossEl) grossEl.oninput = updateSplitPreview;
+      const preset5050Btn = drawer.querySelector('#comm-preset-5050');
+      if (preset5050Btn && compEl && agentEl) {
+        preset5050Btn.onclick = () => {
+          compEl.value = '50';
+          agentEl.value = '50';
+          updateSplitPreview();
+        };
+      }
+      updateSplitPreview();
+    }
+
     if (drawer.querySelector('#save-comm-btn')) drawer.querySelector('#save-comm-btn').onclick = async () => {
       const form = new FormData(drawer.querySelector('#comm-form'));
       const dealId = Number(form.get('dealId'));
       const grossBrokerage = Number(form.get('grossBrokerage'));
-      const companySharePercent = Number(form.get('companySharePercent') || 70);
-      const agentSharePercent = Number(form.get('agentSharePercent') || 30);
-      const agentName = form.get('agentName') || 'Aarav Mehta';
+      const rawComp = form.get('companySharePercent');
+      const rawAgent = form.get('agentSharePercent');
+      const companySharePercent = rawComp !== null && rawComp !== '' ? Number(rawComp) : (isPro ? 50 : 70);
+      const agentSharePercent = rawAgent !== null && rawAgent !== '' ? Number(rawAgent) : (100 - companySharePercent);
+      const agentName = form.get('agentName') || state.user?.fullName || 'Aarav Mehta';
       const status = form.get('status');
       const invoiceNumber = form.get('invoiceNumber');
       const paymentDueDate = form.get('paymentDueDate');
@@ -14802,6 +17721,7 @@ Best regards,
 
       const payload = {
         id: commObj?.id || Date.now(),
+        _syncVersion: commObj?._syncVersion,
         dealId,
         dealTitle: `${deal?.leadName || 'Client'} × ${deal?.propertyTitle || 'Listing'}`,
         clientName: deal?.leadName || 'Client',
@@ -14819,10 +17739,11 @@ Best regards,
         agentName,
         status,
         invoiceNumber,
-        invoiceDate: commObj?.invoiceDate || new Date().toISOString().slice(0, 10),
+        invoiceDate: commObj?.invoiceDate || toLocalDateInputValue(),
         paymentDueDate,
         notes,
-        createdAt: commObj?.createdAt || new Date().toISOString()
+        createdAt: commObj?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString()
       };
 
       if (!state.commissions || !state.commissions.length) {
@@ -14844,6 +17765,9 @@ Best regards,
       }
 
       localStorage.setItem('brokerai.commissions', JSON.stringify(state.commissions));
+      if (isPro && typeof pushProRecordToCloud === 'function') {
+        pushProRecordToCloud('commissions', payload);
+      }
       showToast(`✓ Commission record for "${esc(payload.clientName)}" saved!`, 'success');
       close();
       if (state.page === 'commissions') commissionsView();
@@ -14854,16 +17778,259 @@ Best regards,
 
 
   
+  function buildProTeamLeaderboardRows() {
+    const ownerEmail = getProWorkspaceOwnerEmail();
+    const ownerName = isProWorkspaceOwner()
+      ? (state.user?.fullName || ownerEmail || 'Principal Broker')
+      : (ownerEmail || 'Principal Broker');
+    const leads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
+    const deals = (state.deals && state.deals.length) ? state.deals : getStoredDeals();
+    const comms = (state.commissions && state.commissions.length) ? state.commissions : getStoredCommissions();
+
+    const rosterAgents = getStoredTeamRoster()
+      .filter(m => String(m?.email || '').trim().toLowerCase() !== ownerEmail)
+      .slice(0, 1);
+
+    const members = [
+      {
+        id: 'owner-seat-1',
+        seatLabel: 'Seat 1 · Owner',
+        name: ownerName,
+        email: ownerEmail,
+        phone: state.user?.phone || state.agencySettings?.contactPhone || '—',
+        role: 'Principal Broker',
+        desk: 'Main Broker Desk',
+        split: 'Owner Seat',
+        isOwnerSeat: true
+      },
+      ...rosterAgents.map(a => ({
+        ...a,
+        seatLabel: 'Seat 2 · Agent',
+        isOwnerSeat: false
+      }))
+    ];
+
+    const norm = s => String(s || '').trim().toLowerCase();
+    const rows = members.map(m => {
+      const mName = norm(m.name);
+      const mEmail = norm(m.email);
+      const matchesMember = (valName, valEmail) => {
+        const vn = norm(valName);
+        const ve = norm(valEmail);
+        return (mName && vn && vn === mName) || (mEmail && ve && ve === mEmail);
+      };
+      const memberLeads = leads.filter(l => matchesMember(l.assignedAgentName || l.assignedTo, l.assignedAgentEmail));
+      const memberDeals = deals.filter(d => matchesMember(d.assignedAgentName, d.assignedAgentEmail));
+      const closedDeals = memberDeals.filter(d => String(d.stage || '').toUpperCase().includes('CLOSED') || String(d.stage || '').toUpperCase() === 'WON');
+      const volumeCr = closedDeals.reduce((sum, d) => sum + ((Number(d.agreedPrice) || 0) / 10000000), 0);
+      const memberComms = comms.filter(c => matchesMember(c.agentName, c.agentEmail));
+      const brokerageTotal = memberComms.reduce((sum, c) => sum + (Number(m.isOwnerSeat ? (c.companyShareAmount ?? c.grossBrokerage) : (c.agentShareAmount ?? c.grossBrokerage)) || 0), 0);
+      return {
+        ...m,
+        activeLeads: memberLeads.length || Number(m.activeLeads || 0),
+        dealsClosed: closedDeals.length || Number(m.dealsClosed || 0),
+        volumeCr: volumeCr || Number(m.volumeCr || 0),
+        brokerageTotal
+      };
+    });
+
+    rows.sort((a, b) => (b.dealsClosed - a.dealsClosed) || (b.volumeCr - a.volumeCr) || (b.brokerageTotal - a.brokerageTotal));
+    return rows;
+  }
+
   async function teamView() {
     const caps = getPlanCapabilities();
-    if (caps.planId !== 'agency') {
-      mountView(planUpgradeWall('Agency Elite', 'Team Closer Roster & Seat Quotas'), 'Team Closer Roster · Upgrade Required', 'team');
+    if (caps.planId === 'starter' || !caps.teamSeats || caps.teamSeats < 2) {
+      mountView(planUpgradeWall('Pro Closer', 'Team Closer Roster & 2 Seat Allocation'), 'Team Closer Roster · Upgrade Required', 'team');
       const btn = document.querySelector('#upgrade-wall-switch-btn');
       if (btn) btn.onclick = () => { window.location.hash = '#/pricing'; };
       return;
     }
 
-    const roster = getStoredTeamRoster();
+    const isPro = caps.planId === 'pro';
+    const maxSeats = caps.teamSeats || 20;
+    const ownerEmail = getProWorkspaceOwnerEmail();
+    const rawRoster = getStoredTeamRoster();
+    const roster = isPro
+      ? rawRoster.filter(m => String(m?.email || '').trim().toLowerCase() !== ownerEmail).slice(0, Math.max(0, maxSeats - 1))
+      : rawRoster;
+
+    if (isPro) {
+      const ownerCanManage = isProWorkspaceOwner();
+      const leaderboardRows = buildProTeamLeaderboardRows();
+      const activeSeatsUsed = 1 + roster.length;
+      const seatLimitReached = activeSeatsUsed >= maxSeats;
+      const totalVolume = leaderboardRows.reduce((acc, m) => acc + (Number(m.volumeCr) || 0), 0);
+      const totalClosed = leaderboardRows.reduce((acc, m) => acc + (Number(m.dealsClosed) || 0), 0);
+      const totalLeads = (state.leads && state.leads.length) ? state.leads.length : getStoredLeads().length;
+
+      const html = `
+        ${pageHeader('👥 TEAM SEATS & LEADERBOARD (PRO CLOSER)', `Pro Closer Desk: ${activeSeatsUsed} / ${maxSeats} Team Seats Active (1 Owner + up to 1 Team Agent)`, `
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button class="button secondary" id="team-export-roster-btn">📥 Export Roster CSV</button>
+            ${ownerCanManage ? `
+              <button class="button primary" id="team-add-agent-btn" ${seatLimitReached ? 'disabled title="Pro Closer seat limit (2/2) reached. Upgrade to Agency Elite for 20 seats."' : ''} style="background:${seatLimitReached ? '#94a3b8' : '#059669'};font-weight:800;">
+                ${seatLimitReached ? '🔒 2 / 2 Seats Filled' : '+ Add Team Agent (Seat 2)'}
+              </button>
+            ` : `<span class="badge info">Seat 2 Agent View (Owner manages seats)</span>`}
+          </div>
+        `)}
+
+        <div class="cards" style="margin-bottom:20px;">
+          <article class="metric">
+            <div class="metric-label">Pro Closer Team Seats</div>
+            <div class="metric-value" id="pro-seat-usage-metric" style="color:${seatLimitReached ? '#b45309' : '#059669'};">${activeSeatsUsed} / ${maxSeats} Seats</div>
+            <div class="metric-note">1 Principal Broker + ${roster.length} Agent (Max 1 Agent)</div>
+          </article>
+          <article class="metric">
+            <div class="metric-label">Workspace Pipeline</div>
+            <div class="metric-value" style="color:#0284c7;">${totalLeads} Leads</div>
+            <div class="metric-note">Shared synced Pro workspace</div>
+          </article>
+          <article class="metric">
+            <div class="metric-label">Team Deals Closed</div>
+            <div class="metric-value" style="color:#165dff;">${totalClosed} Deals</div>
+            <div class="metric-note">Combined closer total</div>
+          </article>
+          <article class="metric">
+            <div class="metric-label">Closed Volume</div>
+            <div class="metric-value" style="color:#0f172a;">₹${totalVolume.toFixed(2)} Cr</div>
+            <div class="metric-note">Across Pro desk seats</div>
+          </article>
+        </div>
+
+        ${seatLimitReached && ownerCanManage ? `
+          <div class="notice" style="margin-bottom:16px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">
+            Pro Closer includes up to <strong>2 total seats</strong> (1 Principal Broker + 1 Team Agent). To remove or replace Seat 2, remove the current agent below or <a href="#/pricing" style="color:#b45309;font-weight:700;">upgrade to Agency Elite</a> for 20 seats.
+          </div>
+        ` : ''}
+
+        <div class="card" style="padding:0;overflow:hidden;border:1px solid #e2e8f0;border-radius:14px;margin-bottom:20px;">
+          <div style="padding:16px 20px;border-bottom:1px solid #f1f5f9;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:14px;font-weight:800;color:#0f172a;">Active Pro Closer Seat Directory (${activeSeatsUsed} / ${maxSeats})</div>
+            <div style="font-size:12px;color:#64748b;">50/50 Commission Split Ready</div>
+          </div>
+          <div class="table-wrap">
+            <table class="table" style="margin:0;">
+              <thead>
+                <tr style="background:#f8fafc;">
+                  <th>Seat & Name</th>
+                  <th>Role</th>
+                  <th>Territory Desk</th>
+                  <th>Default Split</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${leaderboardRows.map(m => `
+                  <tr>
+                    <td>
+                      <strong>${esc(m.name)}</strong> <span class="badge ${m.isOwnerSeat ? 'cold' : 'info'}" style="font-size:10px;">${esc(m.seatLabel)}</span>
+                      <div style="font-size:11px;color:#64748b;">${esc(m.phone || '—')} · ${esc(m.email || '—')}</div>
+                    </td>
+                    <td><span class="badge" style="background:#eff6ff;color:#1d4ed8;font-weight:800;">${esc(m.role)}</span></td>
+                    <td>${esc(m.desk || 'Thane West')}</td>
+                    <td style="font-size:12.5px;color:#475569;">${esc(m.split || '50% Closer / 50% Agency')}</td>
+                    <td><span class="badge cold">ACTIVE</span></td>
+                    <td>
+                      ${m.isOwnerSeat ? `<span style="font-size:11.5px;color:#64748b;">Account Owner</span>` : `
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button class="button secondary small agent-wa-btn" data-phone="${esc(m.phone || '')}" data-name="${esc(m.name)}" style="font-size:11px;padding:4px 8px;">💬 WhatsApp</button>
+                          ${ownerCanManage ? `
+                            <button class="button secondary small agent-edit-btn" data-agent-id="${esc(m.id)}" style="font-size:11px;padding:4px 8px;">⚙️ Edit</button>
+                            <button class="button secondary small agent-remove-btn" data-agent-id="${esc(m.id)}" data-agent-email="${esc(m.email || '')}" style="font-size:11px;padding:4px 8px;color:#b91c1c;border-color:#fecaca;">Remove</button>
+                          ` : ''}
+                        </div>
+                      `}
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" style="padding:0;overflow:hidden;border:1px solid #e2e8f0;border-radius:14px;">
+          <div style="padding:16px 20px;border-bottom:1px solid #f1f5f9;background:#f8fafc;display:flex;justify-content:space-between;align-items:center;">
+            <div style="font-size:14px;font-weight:800;color:#0f172a;">🏆 Team Performance Leaderboard</div>
+            <a href="#/commissions" class="link-button" style="font-size:12px;">Open Commission Ledger →</a>
+          </div>
+          <div class="table-wrap">
+            <table class="table" style="margin:0;">
+              <thead>
+                <tr><th>Rank</th><th>Closer</th><th>Active Leads</th><th>Deals Closed</th><th>Closed Volume</th><th>Credited Share</th></tr>
+              </thead>
+              <tbody>
+                ${leaderboardRows.map((m, idx) => `
+                  <tr>
+                    <td><strong>#${idx + 1}</strong></td>
+                    <td><strong>${esc(m.name)}</strong></td>
+                    <td>${m.activeLeads} Leads</td>
+                    <td><strong>${m.dealsClosed} Deals</strong></td>
+                    <td style="color:#059669;font-weight:750;">₹${m.volumeCr.toFixed(2)} Cr</td>
+                    <td style="color:#165dff;font-weight:750;">₹${m.brokerageTotal.toLocaleString('en-IN')}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      mountView(html, `👥 Team & Leaderboard (${activeSeatsUsed}/${maxSeats})`, 'team');
+
+      document.querySelectorAll('.agent-wa-btn').forEach(btn => {
+        btn.onclick = () => {
+          const text = encodeURIComponent(`Hello ${btn.dataset.name}, BrokerAI daily deal pipeline update is ready for our Thane workspace.`);
+          window.open(`https://api.whatsapp.com/send?phone=${String(btn.dataset.phone || '').replace(/[^0-9]/g, '')}&text=${text}`, '_blank');
+        };
+      });
+      document.querySelectorAll('.agent-edit-btn').forEach(btn => {
+        btn.onclick = () => {
+          const agent = roster.find(x => String(x.id) === String(btn.dataset.agentId));
+          if (agent) promptAddAgentModal(agent);
+        };
+      });
+      document.querySelectorAll('.agent-remove-btn').forEach(btn => {
+        btn.onclick = async () => {
+          if (!isProWorkspaceOwner()) return;
+          const agentId = btn.dataset.agentId;
+          const agentEmail = btn.dataset.agentEmail;
+          if (agentEmail && state.token) {
+            try {
+              await supabaseRequest('/rest/v1/rpc/pro_manage_team_seat', {
+                method: 'POST',
+                bearerToken: state.token,
+                body: { p_action: 'remove', p_member_email: agentEmail }
+              });
+            } catch (err) {
+              if (err?.status && err.status >= 400 && err.status < 500 && !String(err.message || '').includes('does not exist')) {
+                showToast(`⚠️ ${err.message}`, 'error');
+                return;
+              }
+            }
+          }
+          await deleteProRecord('team_roster', agentId);
+          showToast('✓ Team agent seat removed and quota freed (1 / 2 active).', 'success');
+          teamView();
+        };
+      });
+      const exportBtn = document.getElementById('team-export-roster-btn');
+      if (exportBtn) exportBtn.onclick = () => exportTeamDirectoryCSV(leaderboardRows);
+      const addBtn = document.getElementById('team-add-agent-btn');
+      if (addBtn) {
+        addBtn.onclick = () => {
+          if (seatLimitReached) {
+            showToast('Pro Closer limit reached: 2 / 2 seats used (1 Owner + 1 Agent).', 'error');
+            return;
+          }
+          promptAddAgentModal();
+        };
+      }
+      return;
+    }
+
     const totalVolume = roster.reduce((acc, m) => acc + (Number(m.volumeCr) || 0), 0);
     const totalClosed = roster.reduce((acc, m) => acc + (Number(m.dealsClosed) || 0), 0);
     const totalLeads = roster.reduce((acc, m) => acc + (Number(m.activeLeads) || 0), 0);
@@ -14939,7 +18106,7 @@ Best regards,
       </div>
     `;
 
-    mountView(html, '👥 Closer Team Roster (12/20)', 'team');
+    mountView(html, `👥 Closer Team Roster (${roster.length}/20)`, 'team');
 
     function renderRosterRows(list) {
       return list.map(m => `
@@ -15034,7 +18201,7 @@ Best regards,
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `BrokerAI_Agency_Closer_Roster_${new Date().toISOString().slice(0,10)}.csv`;
+        a.download = `BrokerAI_Agency_Closer_Roster_${toLocalDateInputValue()}.csv`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -15043,7 +18210,7 @@ Best regards,
         const encodedUri = 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
         const a = document.createElement('a');
         a.href = encodedUri;
-        a.download = `BrokerAI_Agency_Closer_Roster_${new Date().toISOString().slice(0,10)}.csv`;
+        a.download = `BrokerAI_Agency_Closer_Roster_${toLocalDateInputValue()}.csv`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
@@ -15055,6 +18222,22 @@ Best regards,
   }
 
   function promptAddAgentModal(existingAgent = null) {
+    const caps = getPlanCapabilities();
+    const isPro = caps.planId === 'pro';
+    if (isPro) {
+      if (!isProWorkspaceOwner()) {
+        toast('Only the Principal Broker (workspace owner) can manage Pro Closer seats.', 'error');
+        return;
+      }
+      const ownerEmail = getProWorkspaceOwnerEmail();
+      const currentAdditional = getStoredTeamRoster().filter(m => String(m?.email || '').trim().toLowerCase() !== ownerEmail);
+      const maxAdditional = Math.max(0, (caps.teamSeats || 2) - 1);
+      if (!existingAgent && currentAdditional.length >= maxAdditional) {
+        toast(`Pro Closer seat limit reached (${caps.teamSeats}/${caps.teamSeats} seats: 1 Owner + 1 Agent). Upgrade to Agency Elite for up to 20 seats.`, 'error');
+        return;
+      }
+    }
+
     document.querySelectorAll('.modal-backdrop').forEach(b => b.remove());
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -15065,9 +18248,10 @@ Best regards,
 
     modal.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #f1f5f9;padding-bottom:12px;margin-bottom:16px;">
-        <h3 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">${existingAgent ? '⚙️ Edit Closer Seat: ' + esc(existingAgent.name) : '+ Provision Closer Seat (Agency Elite)'}</h3>
+        <h3 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">${existingAgent ? '⚙️ Edit Closer Seat: ' + esc(existingAgent.name) : (isPro ? '+ Add Team Agent (Pro Seat 2 of 2)' : '+ Provision Closer Seat (Agency Elite)')}</h3>
         <button class="close" id="close-add-agent-btn" style="border:0;background:none;font-size:22px;cursor:pointer;color:#64748b;">✕</button>
       </div>
+      <div id="pro-add-agent-notice"></div>
       <div style="display:grid;gap:12px;">
         <div>
           <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;color:#334155;">Agent Full Name *</label>
@@ -15079,7 +18263,7 @@ Best regards,
             <input type="tel" id="new-agent-phone" placeholder="+91 98200 00000" value="${esc(existingAgent?.phone || '')}" style="width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;" />
           </div>
           <div>
-            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;color:#334155;">Email Address</label>
+            <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;color:#334155;">Email Address ${isPro ? '*' : ''}</label>
             <input type="email" id="new-agent-email" placeholder="agent@agency.in" value="${esc(existingAgent?.email || '')}" style="width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;" />
           </div>
         </div>
@@ -15089,25 +18273,25 @@ Best regards,
             <option value="Senior Luxury Closer" ${existingAgent?.role === 'Senior Luxury Closer' ? 'selected' : ''}>Senior Luxury Closer</option>
             <option value="Residential Specialist" ${existingAgent?.role === 'Residential Specialist' ? 'selected' : ''}>Residential Specialist</option>
             <option value="Commercial Closer" ${existingAgent?.role === 'Commercial Closer' ? 'selected' : ''}>Commercial Closer</option>
-            <option value="Associate Closer" ${existingAgent?.role === 'Associate Closer' ? 'selected' : ''}>Associate Closer</option>
-            <option value="Branch Head" ${existingAgent?.role === 'Branch Head' ? 'selected' : ''}>Branch Territory Desk Head</option>
+            <option value="Associate Closer" ${(existingAgent?.role === 'Associate Closer' || (!existingAgent && isPro)) ? 'selected' : ''}>Associate Closer</option>
+            ${!isPro ? `<option value="Branch Head" ${existingAgent?.role === 'Branch Head' ? 'selected' : ''}>Branch Territory Desk Head</option>` : ''}
           </select>
         </div>
         <div>
           <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;color:#334155;">Assigned Territory Desk</label>
           <select id="new-agent-desk" style="width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;">
-            <option value="Hiranandani Estate Desk" ${existingAgent?.desk?.includes('Hiranandani') ? 'selected' : ''}>Hiranandani Estate Desk (Arcade 4)</option>
-            <option value="Majiwada Junction Desk" ${existingAgent?.desk?.includes('Majiwada') ? 'selected' : ''}>Majiwada Junction Desk (Lodha Boulevard)</option>
-            <option value="Kolshet Road Desk" ${existingAgent?.desk?.includes('Kolshet') ? 'selected' : ''}>Kolshet Road Desk (Pride Palms)</option>
-            <option value="Ghodbunder Commercial Desk" ${existingAgent?.desk?.includes('Ghodbunder') ? 'selected' : ''}>Ghodbunder Commercial Desk (Wagle Estate)</option>
+            <option value="Hiranandani Estate Desk" ${existingAgent?.desk?.includes('Hiranandani') ? 'selected' : ''}>Hiranandani Estate Desk</option>
+            <option value="Majiwada Junction Desk" ${existingAgent?.desk?.includes('Majiwada') ? 'selected' : ''}>Majiwada Junction Desk</option>
+            <option value="Kolshet Road Desk" ${existingAgent?.desk?.includes('Kolshet') ? 'selected' : ''}>Kolshet Road Desk</option>
+            <option value="Ghodbunder Commercial Desk" ${existingAgent?.desk?.includes('Ghodbunder') ? 'selected' : ''}>Ghodbunder Commercial Desk</option>
           </select>
         </div>
         <div>
           <label style="font-size:12px;font-weight:700;display:block;margin-bottom:4px;color:#334155;">Commission Split Agreement</label>
           <select id="new-agent-split" style="width:100%;padding:10px 12px;border:1px solid #cbd5e1;border-radius:8px;">
+            <option value="50% Closer / 50% Agency" ${(existingAgent?.split?.startsWith('50') || (!existingAgent && isPro)) ? 'selected' : ''}>50% Closer / 50% Agency House</option>
             <option value="70% Closer / 30% Agency" ${existingAgent?.split?.startsWith('70') ? 'selected' : ''}>70% Closer / 30% Agency House</option>
             <option value="60% Closer / 40% Agency" ${existingAgent?.split?.startsWith('60') ? 'selected' : ''}>60% Closer / 40% Agency House</option>
-            <option value="50% Closer / 50% Agency" ${existingAgent?.split?.startsWith('50') ? 'selected' : ''}>50% Closer / 50% Agency House</option>
             <option value="80% Closer / 20% Agency" ${existingAgent?.split?.startsWith('80') ? 'selected' : ''}>80% Closer / 20% Agency House</option>
           </select>
         </div>
@@ -15130,26 +18314,69 @@ Best regards,
 
     const saveBtn = modal.querySelector('#save-new-agent-btn');
     if (saveBtn) {
-      saveBtn.onclick = () => {
+      saveBtn.onclick = async () => {
         const name = modal.querySelector('#new-agent-name')?.value?.trim() || '';
         const phone = modal.querySelector('#new-agent-phone')?.value?.trim() || '';
-        const email = modal.querySelector('#new-agent-email')?.value?.trim() || `${name.toLowerCase().replace(/[^a-z]/g, '')}@agency.in`;
-        const role = modal.querySelector('#new-agent-role')?.value || 'Senior Luxury Closer';
+        const emailRaw = modal.querySelector('#new-agent-email')?.value?.trim() || '';
+        const email = emailRaw ? emailRaw.toLowerCase() : (isPro ? '' : `${name.toLowerCase().replace(/[^a-z]/g, '')}@agency.in`);
+        const role = modal.querySelector('#new-agent-role')?.value || (isPro ? 'Associate Closer' : 'Senior Luxury Closer');
         const desk = modal.querySelector('#new-agent-desk')?.value || 'Hiranandani Estate Desk';
-        const split = modal.querySelector('#new-agent-split')?.value || '70% Closer / 30% Agency';
+        const split = modal.querySelector('#new-agent-split')?.value || (isPro ? '50% Closer / 50% Agency' : '70% Closer / 30% Agency');
 
-        if (!name || !phone) { toast('Please enter Agent Name and Phone number.', 'error'); return; }
+        if (!name || !phone || (isPro && (!email || !email.includes('@')))) {
+          toast(isPro ? 'Please enter Agent Name, Mobile Number, and valid Login Email.' : 'Please enter Agent Name and Phone number.', 'error');
+          return;
+        }
 
         const roster = getStoredTeamRoster();
+        if (isPro) {
+          const ownerEmail = getProWorkspaceOwnerEmail();
+          if (email === ownerEmail) {
+            toast('You cannot invite your own Principal Broker email as Seat 2.', 'error');
+            return;
+          }
+          const additional = roster.filter(m => String(m?.email || '').trim().toLowerCase() !== ownerEmail);
+          if (!existingAgent && additional.length >= Math.max(0, (caps.teamSeats || 2) - 1)) {
+            toast('Pro Closer seat limit reached (2 / 2 seats). Remove existing agent or upgrade to Agency Elite.', 'error');
+            return;
+          }
+          if (state.token) {
+            try {
+              await supabaseRequest('/rest/v1/rpc/pro_manage_team_seat', {
+                method: 'POST',
+                bearerToken: state.token,
+                body: {
+                  p_action: 'add',
+                  p_member_email: email,
+                  p_member_payload: { name, phone, role, desk, split }
+                }
+              });
+            } catch (err) {
+              const msg = String(err?.message || '');
+              if (err?.status >= 400 && !msg.includes('does not exist')) {
+                const notice = modal.querySelector('#pro-add-agent-notice');
+                if (notice) notice.innerHTML = `<div class="notice error" style="margin-bottom:10px;">${esc(msg)}</div>`;
+                toast(`⚠️ ${msg}`, 'error');
+                return;
+              }
+            }
+          }
+        }
+
+        let savedAgent = null;
         if (existingAgent) {
-          const idx = roster.findIndex(x => x.id === existingAgent.id);
+          const idx = roster.findIndex(x => String(x.id) === String(existingAgent.id));
           if (idx !== -1) {
-            roster[idx] = { ...roster[idx], name, phone, email, role, desk, split };
+            roster[idx] = { ...roster[idx], name, phone, email, role, desk, split, updatedAt: new Date().toISOString() };
+            savedAgent = roster[idx];
           }
           saveStoredTeamRoster(roster);
+          if (isPro && savedAgent && typeof pushProRecordToCloud === 'function') {
+            pushProRecordToCloud('team_roster', savedAgent);
+          }
           toast(`✓ Closer seat updated for ${name}!`, 'success');
         } else {
-          roster.unshift({
+          savedAgent = {
             id: 'agent-' + Date.now(),
             name,
             phone,
@@ -15160,13 +18387,19 @@ Best regards,
             dealsClosed: 0,
             volumeCr: 0.0,
             split,
-            status: 'ACTIVE'
-          });
+            status: 'ACTIVE',
+            updatedAt: new Date().toISOString()
+          };
+          roster.unshift(savedAgent);
           saveStoredTeamRoster(roster);
+          if (isPro && typeof pushProRecordToCloud === 'function') {
+            pushProRecordToCloud('team_roster', savedAgent);
+          }
           toast(`✓ Seat provisioned for ${name}! WhatsApp onboarding dispatched.`, 'success');
-          
+
           const originUrl = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://www.rebrokerai.in';
-          const text = encodeURIComponent(`Hello ${name}, welcome to Mehta Prime Realty! You have been provisioned an active closer seat on BrokerAI Agency Elite. Access your portal here: ${originUrl}`);
+          const pkgName = isPro ? 'BrokerAI Pro Closer' : 'BrokerAI Agency Elite';
+          const text = encodeURIComponent(`Hello ${name}, welcome to ${state.agencySettings?.agencyName || 'our Thane brokerage desk'}! You have been provisioned Seat 2 on ${pkgName}. Sign in with ${email} here: ${originUrl}`);
           window.open(`https://api.whatsapp.com/send?phone=${phone.replace(/[^0-9]/g, '')}&text=${text}`, '_blank');
         }
 
@@ -15546,7 +18779,7 @@ Best regards,
       baseMonthly: 1200,
       badge: '⚡ MOST POPULAR · 93x ROI',
       popular: true,
-      seats: 'Up to 3 Team Agent Seats',
+      seats: 'Up to 2 Team Agent Seats',
       features: [
         '⚡ AI Smart 2-Way Buyer ↔ Property Matchmaking',
         '⚡ Magic WhatsApp Raw Chat & Broadcast AI Parser',
@@ -16403,7 +19636,7 @@ Best regards,
           const url = URL.createObjectURL(blob);
           const link = document.createElement('a');
           link.href = url;
-          link.download = `BrokerAI_Master_Agencies_Packages_${new Date().toISOString().slice(0,10)}.csv`;
+          link.download = `BrokerAI_Master_Agencies_Packages_${toLocalDateInputValue()}.csv`;
           link.click();
           showToast('✓ Master Agencies & Package Ledger Exported!', 'success');
         };
@@ -16572,6 +19805,7 @@ Best regards,
           const tenantId = btn.dataset.adminImpersonate;
           const target = agencies.find(x => x.id === tenantId);
           if (target) {
+            clearWorkspaceToEmpty();
             const pCode = normalizePlanId(target.plan || 'pro');
             lockedVerifiedPlan = pCode;
             state.currentPlan = pCode;
@@ -16951,8 +20185,8 @@ Best regards,
         plan,
         monthlyFee: plan === 'agency' ? 3000 : (plan === 'pro' ? 1200 : 600),
         status,
-        joinedDate: new Date().toISOString().slice(0, 10),
-        expiresAt: new Date(Date.now() + (tenure === 999 ? 3650 : tenure * 30) * 86400000).toISOString().slice(0, 10),
+        joinedDate: toLocalDateInputValue(),
+        expiresAt: toLocalDateInputValue(new Date(Date.now() + (tenure === 999 ? 3650 : tenure * 30) * 86400000)),
         totalLeads: 0,
         totalProperties: 0,
         totalDealsValue: 0
@@ -17074,8 +20308,6 @@ Best regards,
         state.page = 'calendar';
         await siteVisitsView();
         return;
-      
-        return;
       } else if (route === 'clients') {
         state.page = 'clients';
         await clientsView();
@@ -17149,6 +20381,7 @@ Best regards,
 
       // Smooth scroll to top on route change
       try { window.scrollTo({ top: 0, behavior: 'instant' }); } catch(e) {}
+      scheduleE2EELocalSweep();
     } catch (err) {
       console.error('Render error:', err);
       app.innerHTML = layout(`<div style="padding:40px;text-align:center;"><div style="font-size:40px;">⚠️</div><h2>Error loading page</h2><p style="color:#64748b;">${err.message}</p><a href="#/dashboard" class="button primary">Return to Dashboard</a></div>`);
@@ -17234,6 +20467,30 @@ Best regards,
   window.assistantView = assistantView;
   window.notificationsView = notificationsView;
   window.settingsView = settingsView;
+  window.startProCloudSync = startProCloudSync;
+  window.stopProCloudSync = stopProCloudSync;
+  window.syncProWorkspaceNow = syncProWorkspaceNow;
+  window.pushProRecordToCloud = pushProRecordToCloud;
+  window.deleteProRecord = deleteProRecord;
+  window.migrateLocalDataToProCloud = migrateLocalDataToProCloud;
+  window.isProCloserUser = isProCloserUser;
+  window.getProWorkspaceOwnerEmail = getProWorkspaceOwnerEmail;
+  window.isProWorkspaceOwner = isProWorkspaceOwner;
+  window.buildProTeamLeaderboardRows = buildProTeamLeaderboardRows;
+  window.normalizeThaneChecklist = normalizeThaneChecklist;
+  window.thaneChecklistModal = thaneChecklistModal;
+  window.getNavItems = getNavItems;
+  window.enableWorkspaceE2EE = enableWorkspaceE2EE;
+  window.unlockWorkspaceE2EE = unlockWorkspaceE2EE;
+  window.disableWorkspaceE2EE = disableWorkspaceE2EE;
+  window.lockWorkspaceE2EENow = lockWorkspaceE2EENow;
+  window.isE2EEEnabled = isE2EEEnabled;
+  window.isE2EEUnlocked = isE2EEUnlocked;
+  window.e2eeEncryptObject = e2eeEncryptObject;
+  window.e2eeDecryptObject = e2eeDecryptObject;
+  window.promptEnableE2EEModal = promptEnableE2EEModal;
+  window.promptUnlockE2EEModal = promptUnlockE2EEModal;
+  window.promptDisableE2EEModal = promptDisableE2EEModal;
 
   if (typeof initMasterSessionTracker === 'function') initMasterSessionTracker();
   const rawHashBoot = (window.location.hash || '');
@@ -17242,6 +20499,20 @@ Best regards,
   if (hasCallbackBoot) {
     handleSupabaseMagicLinkRedirect();
   } else {
+    if (isE2EEEnabled()) {
+      const sPass = getSessionE2EEPass();
+      if (sPass) {
+        decryptAllLocalCollectionsFromE2EE(sPass).then(r => {
+          if (r?.unlocked && typeof render === 'function') render();
+          else if (r?.error) {
+            state.e2eeLocked = true;
+            if (typeof render === 'function') render();
+          }
+        }).catch(() => {});
+      } else if (hasEncryptedLocalRecords()) {
+        state.e2eeLocked = true;
+      }
+    }
     if (state.token) syncSupabaseClientSessionOnBoot();
     render();
   }
