@@ -19997,9 +19997,6 @@ Best regards,
                         <button class="button primary" data-admin-share-link="${a.id}" style="padding:5px 10px;font-size:11.5px;background:#059669;gap:4px;" title="Send WhatsApp login credentials">
                           ${svgIcon('whatsapp', 13)} Send Pass
                         </button>
-                        <button class="button secondary" data-admin-impersonate="${a.id}" style="padding:5px 8px;font-size:11.5px;" title="Preview app as this agent">
-                          👁️ View
-                        </button>
                         <button class="button secondary" data-admin-delete-agent="${a.id}" style="padding:5px 8px;font-size:11.5px;color:#dc2626;" title="Remove agent">
                           🗑️
                         </button>
@@ -20063,40 +20060,6 @@ Best regards,
             const waUrl = `https://api.whatsapp.com/send?phone=${(target.phone || '').replace(/[^0-9]/g, '')}&text=${waText}`;
             logAuditEvent(`📲 Sent Branded Login Pass to ${target.agencyName} (${target.email || target.phone})`);
             window.open(waUrl, '_blank');
-          }
-        };
-      });
-
-      // Impersonate / Preview As Agent UI tier (read-only memory preview; never mutates localStorage or syncs cloud)
-      container.querySelectorAll('[data-admin-impersonate]').forEach(btn => {
-        btn.onclick = () => {
-          const tenantId = btn.dataset.adminImpersonate;
-          const target = agencies.find(x => x.id === tenantId);
-          if (target) {
-            clearWorkspaceToEmpty();
-            if (typeof stopProCloudSync === 'function') stopProCloudSync();
-            const pCode = normalizePlanId(target.plan || 'pro');
-            lockedVerifiedPlan = pCode;
-            state.currentPlan = pCode;
-            state.isOwnerPreview = true;
-            state.user = {
-              fullName: target.ownerName,
-              role: 'PRINCIPAL_BROKER',
-              phone: target.phone,
-              email: target.email || 'broker@agency.in',
-              agencyName: target.agencyName,
-              packageTier: pCode
-            };
-            state.agencySettings = {
-              ...state.agencySettings,
-              agencyName: target.agencyName,
-              contactPhone: target.phone,
-              reraNumber: target.reraNumber || 'A51700012345'
-            };
-            state.page = 'dashboard';
-            window.location.hash = '#/dashboard';
-            showToast(`👁️ Previewing ${target.ownerName} (${target.agencyName}) layout cleanly (Owner session preserved on refresh)`, 'info');
-            render();
           }
         };
       });
