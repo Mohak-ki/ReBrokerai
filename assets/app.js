@@ -397,6 +397,7 @@
           city: record.city || 'Thane / Mumbai MMR',
           package_tier: record.plan || 'pro',
           role: 'PRINCIPAL_BROKER',
+          workspace_owner_email: record.workspaceOwnerEmail || null,
           status: record.status || 'ACTIVE',
           expires_at: record.expiresAt || null
         }
@@ -545,7 +546,7 @@
     { lsKey: 'brokerai.documents', stateKey: 'documents' },
     { lsKey: 'brokerai.commissions', stateKey: 'commissions' },
     { lsKey: 'brokerai.followUps', stateKey: 'followUps' },
-    { lsKey: 'brokerai.teamRoster', stateKey: null },
+    { lsKey: 'brokerai.teamRoster', stateKey: 'teamRoster' },
     { lsKey: 'brokerai.branchDesks', stateKey: null }
   ];
 
@@ -935,7 +936,7 @@
     e2eeDerivedKeys.clear();
     if (state) {
       state.e2eeLocked = true;
-      ['leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'followUps'].forEach(k => {
+      ['leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'followUps', 'teamRoster'].forEach(k => {
         state[k] = [];
       });
     }
@@ -984,8 +985,16 @@
     deals: { stateKey: 'deals', lsKey: 'brokerai.deals', label: 'Deals' },
     documents: { stateKey: 'documents', lsKey: 'brokerai.documents', label: 'Documents' },
     commissions: { stateKey: 'commissions', lsKey: 'brokerai.commissions', label: 'Commissions' },
-    team_roster: { stateKey: null, lsKey: 'brokerai.teamRoster', label: 'Team Roster' }
+    team_roster: { stateKey: 'teamRoster', lsKey: 'brokerai.teamRoster', label: 'Team Roster' }
   };
+
+  function toCloudProCollectionName(collection) {
+    return collection === 'team_roster' ? 'teamRoster' : collection;
+  }
+
+  function fromCloudProCollectionName(collection) {
+    return collection === 'teamRoster' ? 'team_roster' : collection;
+  }
 
   let proSyncTimer = null;
   let proSyncInFlight = false;
@@ -1218,7 +1227,7 @@
         method: 'POST',
         bearerToken: state.token,
         body: {
-          p_collection: collection,
+          p_collection: toCloudProCollectionName(collection),
           p_record_id: recordId,
           p_payload: wirePayload,
           p_deleted: deleted,
@@ -1228,25 +1237,27 @@
       });
 
       const result = Array.isArray(res) ? res[0] : res;
-      if (result?.status === 'conflict' && result?.record) {
-        let serverRec = result.record.payload || {};
+      const conflictRecord = result?.server_record || result?.record;
+      const isConflict = (result?.conflict === true || result?.status === 'conflict') && !!conflictRecord;
+      if (isConflict) {
+        let serverRec = conflictRecord.payload || {};
         if (serverRec?._e2ee === true) {
           try {
             serverRec = await e2eeDecryptObject(serverRec);
           } catch {
             if (state) state.e2eeLocked = true;
             updateProSyncStatusUI('E2EE_LOCKED', 'Unlock E2EE passphrase');
-            return { conflict: true, locked: true, record: result.record };
+            return { conflict: true, locked: true, record: conflictRecord };
           }
         }
         const mergedCloud = {
           ...serverRec,
           id: serverRec.id ?? rawRecordId,
-          _syncVersion: result.record.version,
-          _cloudUpdatedAt: result.record.updated_at
+          _syncVersion: conflictRecord.version,
+          _cloudUpdatedAt: conflictRecord.updated_at
         };
         const currentList = readLocalCollectionForPro(collection);
-        if (result.record.deleted) {
+        if (conflictRecord.deleted) {
           writeLocalCollectionForPro(collection, currentList.filter(x => String(x.id) !== recordId));
         } else {
           const idx = currentList.findIndex(x => String(x.id) === recordId);
@@ -1259,24 +1270,25 @@
         state.proSync.conflicts.unshift({
           collection,
           recordId,
-          serverVersion: result.record.version,
+          serverVersion: conflictRecord.version,
           detectedAt: nowIso
         });
-        updateProSyncStatusUI('CONFLICT', `Server v${result.record.version} kept for ${recordId}`);
+        updateProSyncStatusUI('CONFLICT', `Server v${conflictRecord.version} kept for ${recordId}`);
         if (typeof showToast === 'function') {
-          showToast(`⚠️ Newer edit detected from another device (${PRO_SYNC_COLLECTIONS[collection].label} #${recordId}). Cloud v${result.record.version} loaded cleanly.`, 'warning');
+          showToast(`⚠️ Newer edit detected from another device (${PRO_SYNC_COLLECTIONS[collection].label} #${recordId}). Cloud v${conflictRecord.version} loaded cleanly.`, 'warning');
         }
-        return { conflict: true, record: result.record };
+        return { conflict: true, record: conflictRecord };
       }
 
-      if (!deleted && result?.record) {
+      const savedRecord = result?.record || conflictRecord;
+      if (!deleted && savedRecord) {
         const list = readLocalCollectionForPro(collection);
         const idx = list.findIndex(x => String(x.id) === recordId);
         if (idx !== -1) {
           list[idx] = {
             ...list[idx],
-            _syncVersion: result.record.version,
-            _cloudUpdatedAt: result.record.updated_at
+            _syncVersion: savedRecord.version,
+            _cloudUpdatedAt: savedRecord.updated_at
           };
           writeLocalCollectionForPro(collection, list);
         }
@@ -1286,12 +1298,30 @@
       const q = getProSyncQueue().filter(op => `${op.collection}::${String(op.recordId)}` !== `${collection}::${recordId}`);
       saveProSyncQueue(q);
       updateProSyncStatusUI(q.length ? 'OFFLINE' : 'SYNCED');
-      return { synced: true, version: result?.record?.version || 1 };
+      return { synced: true, version: savedRecord?.version || 1 };
     } catch (err) {
       enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
       updateProSyncStatusUI(isOfflineNow() ? 'OFFLINE' : 'ERROR', err?.message || 'Sync error');
       return { queued: true, error: err?.message || 'Network error' };
     }
+  }
+
+  async function pushProCollectionBatch(collection, items, options = {}) {
+    if (!isProCloserUser() || !Array.isArray(items) || !items.length) {
+      return { pushed: 0, queued: 0, locked: 0 };
+    }
+    let pushed = 0;
+    let queued = 0;
+    let locked = 0;
+    for (const item of items) {
+      if (!item || item.id === undefined || item.id === null) continue;
+      if (typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(item)) continue;
+      const res = await pushProRecordToCloud(collection, item, options);
+      if (res?.synced) pushed += 1;
+      else if (res?.queued) queued += 1;
+      else if (res?.locked) locked += 1;
+    }
+    return { pushed, queued, locked };
   }
 
   async function deleteProRecord(collection, recordId) {
@@ -1317,7 +1347,8 @@
 
     let flushed = 0;
     for (const op of queue) {
-      const res = await pushProRecordToCloud(op.collection, op.payload, {
+      const colName = fromCloudProCollectionName(op.collection);
+      const res = await pushProRecordToCloud(colName, op.payload, {
         deleted: op.deleted,
         rawRecordId: op.recordId,
         forceOverwrite: op.expectedVersion === null
@@ -1335,7 +1366,9 @@
       `/rest/v1/pro_workspace_records?workspace_owner=eq.${encodeURIComponent(owner)}&select=collection,record_id,payload,deleted,version,updated_at,updated_by_device`,
       { method: 'GET', bearerToken: state.token }
     );
-    return Array.isArray(rows) ? rows : [];
+    return Array.isArray(rows)
+      ? rows.map(r => (r && r.collection ? { ...r, collection: fromCloudProCollectionName(r.collection) } : r))
+      : [];
   }
 
   async function migrateLocalDataToProCloud(cloudRowsCache = null) {
@@ -2063,7 +2096,7 @@ const demoDocuments = [
       { stateKey: 'commissions', lsKeys: ['brokerai.commissions'] },
       { stateKey: 'followUps', lsKeys: ['brokerai.followups', 'brokerai.followUps'] },
       { stateKey: null, lsKeys: ['brokerai.branchDesks'] },
-      { stateKey: null, lsKeys: ['brokerai.teamRoster'] }
+      { stateKey: 'teamRoster', lsKeys: ['brokerai.teamRoster'] }
     ];
     mapKeys.forEach(({ stateKey, lsKeys }) => {
       if (stateKey && Array.isArray(state?.[stateKey])) {
@@ -2123,6 +2156,7 @@ const demoDocuments = [
       state.deals = [];
       state.commissions = [];
       state.followUps = [];
+      state.teamRoster = [];
       state.notifications = [];
     }
   }
@@ -2141,6 +2175,8 @@ const demoDocuments = [
     state.deals = getStoredDeals();
     state.commissions = getStoredCommissions();
     state.followUps = getStoredFollowUps();
+    state.teamRoster = null;
+    state.teamRoster = getStoredTeamRoster();
   }
 
   function getStoredLeads() {
@@ -6527,28 +6563,40 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       handleParsedText(textarea.value);
     };
 
-    commitBtn.onclick = () => {
+    commitBtn.onclick = async () => {
       if (parsedItems.length === 0) return;
+      if (isE2EEEnabled() && !isE2EEUnlocked()) {
+        showToast('🔒 Unlock Encryption in Settings first before importing CSV records.', 'warning');
+        return;
+      }
       if (isLeads) {
         const existing = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
         state.leads = [...parsedItems, ...existing];
-        localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
-        if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
-          parsedItems.forEach(item => pushProRecordToCloud('leads', item));
+        if (!isE2EEEnabled() && !state?.e2eeLocked) {
+          localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
+        } else {
+          scheduleE2EELocalSweep();
         }
-        showToast(`🎉 Successfully imported ${parsedItems.length} buyer leads into your CRM!`, 'success');
         close();
         if (state.page === 'leads') leadsView();
+        showToast(`🎉 Imported ${parsedItems.length} buyer leads!${isProCloserUser() ? ' Syncing to cloud...' : ''}`, 'success');
+        if (isProCloserUser() && typeof pushProCollectionBatch === 'function') {
+          await pushProCollectionBatch('leads', parsedItems);
+        }
       } else {
         const existing = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
         state.properties = [...parsedItems, ...existing];
-        localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
-        if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
-          parsedItems.forEach(item => pushProRecordToCloud('properties', item));
+        if (!isE2EEEnabled() && !state?.e2eeLocked) {
+          localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
+        } else {
+          scheduleE2EELocalSweep();
         }
-        showToast(`🎉 Successfully imported ${parsedItems.length} property listings into your Portfolio!`, 'success');
         close();
         if (state.page === 'properties') propertiesView();
+        showToast(`🎉 Imported ${parsedItems.length} property listings!${isProCloserUser() ? ' Syncing to cloud...' : ''}`, 'success');
+        if (isProCloserUser() && typeof pushProCollectionBatch === 'function') {
+          await pushProCollectionBatch('properties', parsedItems);
+        }
       }
     };
   }
@@ -16073,7 +16121,8 @@ Password: *${pass}*
           siteVisits: state.visits || [],
           followUps: state.followUps || [],
           deals: state.deals || [],
-          documents: state.documents || []
+          documents: state.documents || [],
+          commissions: state.commissions || []
         };
         const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(backupData, null, 2));
         const dlAnchor = document.createElement('a');
@@ -16098,42 +16147,74 @@ Password: *${pass}*
         const file = e.target.files && e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = (evt) => {
+        reader.onload = async (evt) => {
           try {
+            if (isE2EEEnabled() && !isE2EEUnlocked()) {
+              showToast('🔒 Unlock Encryption in Settings first before restoring a backup into an encrypted workspace.', 'warning');
+              return;
+            }
             const data = JSON.parse(evt.target.result);
+            const cleanBackupArr = (arr) => {
+              const clientOnly = typeof isPayingClientSession === 'function' && isPayingClientSession();
+              return arr.filter(x => x && !(clientOnly && typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(x)));
+            };
+            const saveRestoredLS = (lsKey, val) => {
+              if (!isE2EEEnabled() && !state?.e2eeLocked) {
+                localStorage.setItem(lsKey, JSON.stringify(val));
+              }
+            };
             if (data.properties && Array.isArray(data.properties)) {
-              state.properties = data.properties;
-              localStorage.setItem('brokerai.properties', JSON.stringify(data.properties));
+              state.properties = cleanBackupArr(data.properties);
+              saveRestoredLS('brokerai.properties', state.properties);
             }
             if (data.leads && Array.isArray(data.leads)) {
-              state.leads = data.leads;
-              localStorage.setItem('brokerai.leads', JSON.stringify(data.leads));
+              state.leads = cleanBackupArr(data.leads);
+              saveRestoredLS('brokerai.leads', state.leads);
             }
             const restoredVisits = Array.isArray(data.visits) ? data.visits : (Array.isArray(data.siteVisits) ? data.siteVisits : null);
             if (restoredVisits) {
-              state.visits = restoredVisits;
-              localStorage.setItem('brokerai.visits', JSON.stringify(restoredVisits));
+              state.visits = cleanBackupArr(restoredVisits);
+              saveRestoredLS('brokerai.visits', state.visits);
+              saveRestoredLS('brokerai.siteVisits', state.visits);
             }
             if (data.followUps && Array.isArray(data.followUps)) {
-              state.followUps = data.followUps;
-              localStorage.setItem('brokerai.followUps', JSON.stringify(data.followUps));
+              state.followUps = cleanBackupArr(data.followUps);
+              saveRestoredLS('brokerai.followUps', state.followUps);
             }
             if (data.deals && Array.isArray(data.deals)) {
-              state.deals = data.deals;
-              localStorage.setItem('brokerai.deals', JSON.stringify(data.deals));
+              state.deals = cleanBackupArr(data.deals);
+              saveRestoredLS('brokerai.deals', state.deals);
             }
             if (data.documents && Array.isArray(data.documents)) {
-              state.documents = data.documents;
-              localStorage.setItem('brokerai.documents', JSON.stringify(data.documents));
+              state.documents = cleanBackupArr(data.documents);
+              saveRestoredLS('brokerai.documents', state.documents);
+            }
+            if (data.commissions && Array.isArray(data.commissions)) {
+              state.commissions = cleanBackupArr(data.commissions);
+              saveRestoredLS('brokerai.commissions', state.commissions);
             }
             if (data.agencySettings) {
               state.agencySettings = data.agencySettings;
               localStorage.setItem('brokerai.agencySettings', JSON.stringify(data.agencySettings));
             }
-            showToast('✓ Agency data restored successfully from backup file!', 'success');
+            if (isE2EEEnabled() && isE2EEUnlocked()) {
+              await encryptAllLocalCollectionsIfE2EE();
+            }
+            if (isProCloserUser() && typeof pushProCollectionBatch === 'function') {
+              showToast('☁️ Restored locally — transferring data to encrypted Pro Cloud...', 'info');
+              await pushProCollectionBatch('properties', state.properties, { forceOverwrite: true });
+              await pushProCollectionBatch('leads', state.leads, { forceOverwrite: true });
+              await pushProCollectionBatch('visits', state.visits, { forceOverwrite: true });
+              await pushProCollectionBatch('deals', state.deals, { forceOverwrite: true });
+              await pushProCollectionBatch('documents', state.documents, { forceOverwrite: true });
+              await pushProCollectionBatch('commissions', state.commissions, { forceOverwrite: true });
+            }
+            showToast('✓ Agency data restored & transferred successfully!', 'success');
             setTimeout(() => settingsView(), 500);
           } catch (err) {
             showToast('⚠️ Could not restore backup. File must be valid JSON format.', 'error');
+          } finally {
+            try { fileInput.value = ''; } catch {}
           }
         };
         reader.readAsText(file);
@@ -19019,12 +19100,22 @@ Best regards,
   ];
 
   function getStoredTeamRoster() {
-    return getStoredCollection('brokerai.teamRoster', demoTeamRoster);
+    if (state?.e2eeLocked) return [];
+    if (Array.isArray(state?.teamRoster)) return state.teamRoster;
+    const loaded = getStoredCollection('brokerai.teamRoster', demoTeamRoster);
+    if (state) state.teamRoster = loaded;
+    return loaded;
   }
 
   function saveStoredTeamRoster(roster) {
+    const clean = Array.isArray(roster) ? roster : [];
+    if (state) state.teamRoster = clean;
     try {
-      localStorage.setItem('brokerai.teamRoster', JSON.stringify(roster));
+      if (typeof isE2EEEnabled === 'function' && isE2EEEnabled() && typeof isE2EEUnlocked === 'function' && isE2EEUnlocked()) {
+        scheduleE2EELocalSweep();
+      } else if (!state?.e2eeLocked) {
+        localStorage.setItem('brokerai.teamRoster', JSON.stringify(clean));
+      }
     } catch(e) {}
   }
 
@@ -20250,7 +20341,13 @@ Best regards,
       const waUrl = `https://api.whatsapp.com/send?phone=${phone.replace(/[^0-9]/g, '')}&text=${waText}`;
 
       logAuditEvent(`👑 Granted package ${planTitle} to ${agencyName} for ${ownerName} (${email})`);
-      showToast(syncRes.synced ? `✓ Synced ${agencyName} to Supabase & opening WhatsApp...` : `✓ Saved ${agencyName}! Remember to add ${email} in Supabase Auth Users.`, 'success');
+      if (syncRes.synced) {
+        showToast(`✓ Synced ${agencyName} to Supabase! Ensure ${email} exists in Supabase Auth Users.`, 'success');
+      } else if (syncRes.error) {
+        showToast(`⚠️ Saved locally, but Supabase grant failed: ${syncRes.error}`, 'error');
+      } else {
+        showToast(`✓ Saved ${agencyName}! Remember to add ${email} in Supabase Auth Users.`, 'success');
+      }
       close();
       window.open(waUrl, '_blank');
       superAdminView();
