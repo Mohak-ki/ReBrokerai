@@ -382,7 +382,7 @@
 
   async function upsertSupabaseClientLicense(record) {
     const { configured } = getSupabaseConfig();
-    if (!configured || !state?.token || !state?.isOwnerAuthenticated) return { synced: false };
+    if (!configured || !isVerifiedSuperAdmin()) return { synced: false };
     try {
       await supabaseRequest('/rest/v1/approved_clients?on_conflict=email', {
         method: 'POST',
@@ -2277,6 +2277,33 @@ const demoDocuments = [
     if (typeof clearE2EERuntime === 'function') clearE2EERuntime();
   }
 
+  function getJwtEmailFromToken(token) {
+    if (!token || typeof token !== 'string') return '';
+    const parts = token.split('.');
+    if (parts.length !== 3) return '';
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const jsonStr = typeof atob === 'function'
+        ? atob(padded)
+        : (typeof Buffer !== 'undefined' ? Buffer.from(padded, 'base64').toString('utf8') : '');
+      const payload = jsonStr ? JSON.parse(jsonStr) : null;
+      return String(payload?.email || '').trim().toLowerCase();
+    } catch { return ''; }
+  }
+
+  function isVerifiedSuperAdmin() {
+    if (typeof isAuthenticatedSession === 'function' && !isAuthenticatedSession()) return false;
+    if (state?.isOwnerPreview) return false;
+    if (!state?.isOwnerAuthenticated) return false;
+    if (state?.user?.role !== 'SUPER_ADMIN') return false;
+    if (lockedVerifiedRole !== 'SUPER_ADMIN') return false;
+    const jwtEmail = getJwtEmailFromToken(state?.token);
+    const userEmail = String(state?.user?.email || '').trim().toLowerCase();
+    if (jwtEmail && userEmail && jwtEmail !== userEmail) return false;
+    return true;
+  }
+
   function isJwtExpired(token) {
     if (!token || typeof token !== 'string') return true;
     const parts = token.split('.');
@@ -2633,7 +2660,7 @@ const demoDocuments = [
   function getNavItems() {
     const cap = getPlanCapabilities();
     const pid = cap.planId;
-    const isOwner = (state.isOwnerAuthenticated || state.user?.role === 'SUPER_ADMIN');
+    const isOwner = isVerifiedSuperAdmin();
 
     let items = [];
 
@@ -3481,7 +3508,7 @@ const demoDocuments = [
               ${svgIcon('calculator', 14)} <span>Cost & EMI</span>
             </button>
             
-            ${(state.isOwnerAuthenticated || state.user?.role === 'SUPER_ADMIN') ? `
+            ${isVerifiedSuperAdmin() ? `
               <a href="#/admin" class="owner-badge-gold" style="text-decoration:none;cursor:pointer;" title="Jump to Super Admin Owner Desk">
                 👑 Owner Desk
               </a>
@@ -19453,7 +19480,7 @@ Best regards,
   async function updateSupabaseClientField(email, patchBody) {
     const { configured } = getSupabaseConfig();
     const normEmail = String(email || '').trim().toLowerCase();
-    if (!configured || !state?.token || !state?.isOwnerAuthenticated || !normEmail) return false;
+    if (!configured || !isVerifiedSuperAdmin() || !normEmail) return false;
     try {
       await supabaseRequest(`/rest/v1/approved_clients?email=eq.${encodeURIComponent(normEmail)}`, {
         method: 'PATCH',
@@ -19469,6 +19496,13 @@ Best regards,
   }
 
   async function superAdminView() {
+    if (!isVerifiedSuperAdmin()) {
+      showToast('🔒 Super Admin authorization required.', 'error');
+      state.page = 'dashboard';
+      window.location.hash = '#/dashboard';
+      dashboard();
+      return;
+    }
     let agencies = getStoredAgencies();
     const { configured: sbReady } = getSupabaseConfig();
     if (sbReady && state?.token && state?.isOwnerAuthenticated) {
@@ -20066,6 +20100,10 @@ Best regards,
 
   // --- GRANT PACKAGE MODAL (OWNER SUPERPOWER) ---
   function promptGrantPackageModal() {
+    if (!isVerifiedSuperAdmin()) {
+      showToast('🔒 Only verified Super Admin can grant packages.', 'error');
+      return;
+    }
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
@@ -20375,7 +20413,7 @@ Best regards,
         state.page = 'pricing';
         pricingView();
       } else if (route === 'admin' || route === 'super-admin') {
-        if (!state.isOwnerAuthenticated && state.user?.role !== 'SUPER_ADMIN') {
+        if (!isVerifiedSuperAdmin()) {
           showToast('🔒 Super Admin authorization required.', 'error');
           state.page = 'dashboard';
           window.location.hash = '#/dashboard';
