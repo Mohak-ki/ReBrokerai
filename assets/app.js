@@ -21,7 +21,42 @@
     };
   }
 
-  async function supabaseRequest(path, { method = 'GET', body = null, bearerToken = null, prefer = null } = {}) {
+  let refreshTokenInFlight = null;
+
+  async function refreshSupabaseAccessTokenOnce() {
+    const refreshToken = (typeof state !== 'undefined' && state?.refreshToken)
+      || (() => { try { return localStorage.getItem('brokerai.refreshToken') || ''; } catch { return ''; } })();
+    if (!refreshToken) return null;
+    if (refreshTokenInFlight) return refreshTokenInFlight;
+    refreshTokenInFlight = (async () => {
+      try {
+        const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
+          method: 'POST',
+          body: { refresh_token: refreshToken },
+          _retriedRefresh: true
+        });
+        if (refreshed?.access_token) {
+          if (typeof state !== 'undefined' && state) {
+            state.token = refreshed.access_token;
+            state.refreshToken = refreshed.refresh_token || refreshToken;
+          }
+          try {
+            localStorage.setItem('brokerai.token', refreshed.access_token);
+            if (refreshed.refresh_token) localStorage.setItem('brokerai.refreshToken', refreshed.refresh_token);
+          } catch {}
+          return refreshed.access_token;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        refreshTokenInFlight = null;
+      }
+    })();
+    return refreshTokenInFlight;
+  }
+
+  async function supabaseRequest(path, { method = 'GET', body = null, bearerToken = null, prefer = null, _retriedRefresh = false } = {}) {
     const { url, anonKey, configured } = getSupabaseConfig();
     if (!configured) {
       throw new Error('SUPABASE_NOT_CONFIGURED');
@@ -37,6 +72,12 @@
       headers,
       body: body !== null ? JSON.stringify(body) : undefined
     });
+    if (res.status === 401 && bearerToken && !_retriedRefresh && !String(path).includes('/auth/v1/token')) {
+      const nextToken = await refreshSupabaseAccessTokenOnce();
+      if (nextToken) {
+        return supabaseRequest(path, { method, body, bearerToken: nextToken, prefer, _retriedRefresh: true });
+      }
+    }
     const text = await res.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
@@ -384,6 +425,8 @@
     const { configured } = getSupabaseConfig();
     if (!configured || !isVerifiedSuperAdmin()) return { synced: false };
     try {
+      const normTier = normalizePlanId(record.plan || 'pro');
+      const resolvedMaxDevices = Number(record.maxDevices) || (normTier === 'agency' ? 10 : (normTier === 'pro' ? 2 : 1));
       await supabaseRequest('/rest/v1/approved_clients?on_conflict=email', {
         method: 'POST',
         bearerToken: state.token,
@@ -395,9 +438,10 @@
           agency_name: record.agencyName || 'Brokerage Partner',
           rera_number: record.reraNumber || 'A51700012345',
           city: record.city || 'Thane / Mumbai MMR',
-          package_tier: record.plan || 'pro',
+          package_tier: normTier,
           role: 'PRINCIPAL_BROKER',
           workspace_owner_email: record.workspaceOwnerEmail || null,
+          max_devices: resolvedMaxDevices,
           status: record.status || 'ACTIVE',
           expires_at: record.expiresAt || null
         }
@@ -1058,7 +1102,14 @@
     try {
       const raw = localStorage.getItem(getProSyncStorageKey('proSyncQueue'));
       const arr = raw ? JSON.parse(raw) : [];
-      return Array.isArray(arr) ? arr : [];
+      if (!Array.isArray(arr)) return [];
+      return arr
+        .filter(op => op && op.collection && op.recordId !== undefined && op.recordId !== null)
+        .map(op => {
+          const normCol = fromCloudProCollectionName(op.collection);
+          return PRO_SYNC_COLLECTIONS[normCol] ? { ...op, collection: normCol } : null;
+        })
+        .filter(Boolean);
     } catch {
       return [];
     }
@@ -1300,19 +1351,34 @@
       updateProSyncStatusUI(q.length ? 'OFFLINE' : 'SYNCED');
       return { synced: true, version: savedRecord?.version || 1 };
     } catch (err) {
-      enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
-      updateProSyncStatusUI(isOfflineNow() ? 'OFFLINE' : 'ERROR', err?.message || 'Sync error');
-      return { queued: true, error: err?.message || 'Network error' };
+      const retryable = isOfflineNow()
+        || !err?.status
+        || err.status === 0
+        || err.status === 401
+        || err.status === 408
+        || err.status === 429
+        || err.status >= 500;
+      if (retryable) {
+        enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
+        updateProSyncStatusUI(isOfflineNow() ? 'OFFLINE' : 'ERROR', err?.message || 'Sync error');
+        return { queued: true, error: err?.message || 'Network error' };
+      }
+      // Permanent 4xx schema/permission error: never poison the offline retry queue infinitely
+      const q = getProSyncQueue().filter(op => `${op.collection}::${String(op.recordId)}` !== `${collection}::${recordId}`);
+      saveProSyncQueue(q);
+      updateProSyncStatusUI('ERROR', err?.message || 'Sync rejected');
+      return { synced: false, permanent: true, error: err?.message || 'Sync rejected' };
     }
   }
 
   async function pushProCollectionBatch(collection, items, options = {}) {
     if (!isProCloserUser() || !Array.isArray(items) || !items.length) {
-      return { pushed: 0, queued: 0, locked: 0 };
+      return { pushed: 0, queued: 0, locked: 0, failed: 0 };
     }
     let pushed = 0;
     let queued = 0;
     let locked = 0;
+    let failed = 0;
     for (const item of items) {
       if (!item || item.id === undefined || item.id === null) continue;
       if (typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(item)) continue;
@@ -1320,8 +1386,9 @@
       if (res?.synced) pushed += 1;
       else if (res?.queued) queued += 1;
       else if (res?.locked) locked += 1;
+      else if (res?.permanent) failed += 1;
     }
-    return { pushed, queued, locked };
+    return { pushed, queued, locked, failed };
   }
 
   async function deleteProRecord(collection, recordId) {
@@ -1353,7 +1420,7 @@
         rawRecordId: op.recordId,
         forceOverwrite: op.expectedVersion === null
       });
-      if (res?.synced || res?.conflict) flushed += 1;
+      if (res?.synced || res?.conflict || res?.permanent) flushed += 1;
       else break;
     }
     return { flushed, remaining: getProSyncQueue().length };
@@ -1527,7 +1594,33 @@
 
       // Sort descending by updatedAt / createdAt / numeric id for clean UI order
       merged.sort((a, b) => getProRecordUpdatedTs(b) - getProRecordUpdatedTs(a));
-      writeLocalCollectionForPro(col, merged);
+      let finalMerged = merged;
+      if (col === 'team_roster') {
+        const byEmail = new Map();
+        const deduped = [];
+        for (const member of merged) {
+          const mEmail = String(member?.email || '').trim().toLowerCase();
+          if (!mEmail) {
+            deduped.push(member);
+            continue;
+          }
+          const prev = byEmail.get(mEmail);
+          if (!prev) {
+            byEmail.set(mEmail, member);
+            deduped.push(member);
+          } else {
+            const prevScore = (prev.phone ? 2 : 0) + (prev._syncVersion || 0);
+            const curScore = (member.phone ? 2 : 0) + (member._syncVersion || 0);
+            if (curScore > prevScore) {
+              const idx = deduped.indexOf(prev);
+              if (idx !== -1) deduped[idx] = member;
+              byEmail.set(mEmail, member);
+            }
+          }
+        }
+        finalMerged = deduped;
+      }
+      writeLocalCollectionForPro(col, finalMerged);
     }
 
     return { changed, rowCount: rows.length };
@@ -16112,8 +16205,12 @@ Password: *${pass}*
     const exportBackupBtn = document.querySelector('#export-json-backup-btn');
     if (exportBackupBtn) {
       exportBackupBtn.onclick = () => {
+        if (isE2EEEnabled() && !isE2EEUnlocked()) {
+          showToast('🔒 Unlock Encryption in Settings first so your backup exports decrypted records instead of empty data.', 'warning');
+          return;
+        }
         const backupData = {
-          version: 'BrokerAI-v191',
+          version: 'BrokerAI-v215',
           exportedAt: new Date().toISOString(),
           agencySettings: state.agencySettings || defaultAgencySettings,
           properties: state.properties || [],
@@ -16156,7 +16253,17 @@ Password: *${pass}*
             const data = JSON.parse(evt.target.result);
             const cleanBackupArr = (arr) => {
               const clientOnly = typeof isPayingClientSession === 'function' && isPayingClientSession();
-              return arr.filter(x => x && !(clientOnly && typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(x)));
+              return arr
+                .filter(x => x && !(clientOnly && typeof isSampleDemoRecord === 'function' && isSampleDemoRecord(x)))
+                .map(x => {
+                  if (!x || typeof x !== 'object') return x;
+                  const copy = { ...x };
+                  delete copy._syncVersion;
+                  delete copy._cloudUpdatedAt;
+                  delete copy.updatedByDevice;
+                  delete copy._isSampleDemo;
+                  return copy;
+                });
             };
             const saveRestoredLS = (lsKey, val) => {
               if (!isE2EEEnabled() && !state?.e2eeLocked) {
@@ -16202,14 +16309,26 @@ Password: *${pass}*
             }
             if (isProCloserUser() && typeof pushProCollectionBatch === 'function') {
               showToast('☁️ Restored locally — transferring data to encrypted Pro Cloud...', 'info');
-              await pushProCollectionBatch('properties', state.properties, { forceOverwrite: true });
-              await pushProCollectionBatch('leads', state.leads, { forceOverwrite: true });
-              await pushProCollectionBatch('visits', state.visits, { forceOverwrite: true });
-              await pushProCollectionBatch('deals', state.deals, { forceOverwrite: true });
-              await pushProCollectionBatch('documents', state.documents, { forceOverwrite: true });
-              await pushProCollectionBatch('commissions', state.commissions, { forceOverwrite: true });
+              const b1 = await pushProCollectionBatch('properties', state.properties, { forceOverwrite: true });
+              const b2 = await pushProCollectionBatch('leads', state.leads, { forceOverwrite: true });
+              const b3 = await pushProCollectionBatch('visits', state.visits, { forceOverwrite: true });
+              const b4 = await pushProCollectionBatch('deals', state.deals, { forceOverwrite: true });
+              const b5 = await pushProCollectionBatch('documents', state.documents, { forceOverwrite: true });
+              const b6 = await pushProCollectionBatch('commissions', state.commissions, { forceOverwrite: true });
+              const batches = [b1, b2, b3, b4, b5, b6];
+              const totalPushed = batches.reduce((s, b) => s + (b?.pushed || 0), 0);
+              const totalQueued = batches.reduce((s, b) => s + (b?.queued || 0), 0);
+              const totalFailed = batches.reduce((s, b) => s + (b?.failed || 0), 0);
+              if (totalFailed > 0) {
+                showToast(`⚠️ Restored locally: ${totalPushed} uploaded, ${totalFailed} rejected by cloud schema/RLS.`, 'warning');
+              } else if (totalQueued > 0) {
+                showToast(`✓ Restored (${totalPushed} synced, ${totalQueued} queued for auto-upload when online).`, 'info');
+              } else {
+                showToast(`✓ All ${totalPushed} records restored & transferred cleanly!`, 'success');
+              }
+            } else {
+              showToast('✓ Agency data restored & transferred successfully!', 'success');
             }
-            showToast('✓ Agency data restored & transferred successfully!', 'success');
             setTimeout(() => settingsView(), 500);
           } catch (err) {
             showToast('⚠️ Could not restore backup. File must be valid JSON format.', 'error');
@@ -18448,6 +18567,7 @@ Best regards,
         }
 
         const roster = getStoredTeamRoster();
+        const seatId = existingAgent?.id || (isPro && email ? `seat-${email}` : `agent-${Date.now()}`);
         if (isPro) {
           const ownerEmail = getProWorkspaceOwnerEmail();
           if (email === ownerEmail) {
@@ -18467,7 +18587,7 @@ Best regards,
                 body: {
                   p_action: 'add',
                   p_member_email: email,
-                  p_member_payload: { name, phone, role, desk, split }
+                  p_member_payload: { id: seatId, name, phone, role, desk, split }
                 }
               });
             } catch (err) {
@@ -18496,7 +18616,7 @@ Best regards,
           toast(`✓ Closer seat updated for ${name}!`, 'success');
         } else {
           savedAgent = {
-            id: 'agent-' + Date.now(),
+            id: seatId,
             name,
             phone,
             email,

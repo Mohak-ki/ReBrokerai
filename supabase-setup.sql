@@ -24,6 +24,7 @@ create table if not exists public.approved_clients (
 -- Safe idempotent migration for existing installations
 alter table public.approved_clients add column if not exists max_devices integer not null default 2;
 alter table public.approved_clients add column if not exists active_devices jsonb not null default '[]'::jsonb;
+alter table public.approved_clients add column if not exists workspace_owner_email text;
 
 -- Always store emails normalized to lowercase
 create or replace function public.normalize_approved_client_email()

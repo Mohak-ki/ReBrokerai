@@ -91,7 +91,7 @@ $$;
 -- 3. Pro Closer Workspace Records Table (Leads, Properties, Visits, Deals, Docs, Commissions, Team)
 create table if not exists public.pro_workspace_records (
   workspace_owner text not null,
-  collection text not null check (collection in ('leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'teamRoster')),
+  collection text not null check (collection in ('leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'teamRoster', 'team_roster')),
   record_id text not null,
   payload jsonb not null default '{}'::jsonb,
   deleted boolean not null default false,
@@ -102,6 +102,11 @@ create table if not exists public.pro_workspace_records (
   created_at timestamptz not null default now(),
   primary key (workspace_owner, collection, record_id)
 );
+
+-- Ensure existing installations accept both legacy team_roster and camelCase teamRoster cleanly
+alter table public.pro_workspace_records drop constraint if exists pro_workspace_records_collection_check;
+alter table public.pro_workspace_records add constraint pro_workspace_records_collection_check
+  check (collection in ('leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'teamRoster', 'team_roster'));
 
 create index if not exists idx_pro_workspace_records_owner_updated
   on public.pro_workspace_records (workspace_owner, updated_at desc);
@@ -133,6 +138,7 @@ as $$
 declare
   v_email text := lower(trim(coalesce(auth.jwt() ->> 'email', '')));
   v_owner text := public.current_pro_workspace_owner();
+  v_collection text := case when p_collection = 'team_roster' then 'teamRoster' else p_collection end;
   v_existing public.pro_workspace_records%rowtype;
   v_saved public.pro_workspace_records%rowtype;
 begin
@@ -141,7 +147,7 @@ begin
       using errcode = '42501';
   end if;
 
-  if p_collection not in ('leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'teamRoster') then
+  if v_collection not in ('leads', 'properties', 'visits', 'deals', 'documents', 'commissions', 'teamRoster') then
     raise exception 'INVALID_COLLECTION: %', p_collection using errcode = '22023';
   end if;
 
@@ -152,7 +158,7 @@ begin
   select * into v_existing
   from public.pro_workspace_records
   where workspace_owner = v_owner
-    and collection = p_collection
+    and collection = v_collection
     and record_id = trim(p_record_id)
   for update;
 
@@ -160,7 +166,9 @@ begin
     return jsonb_build_object(
       'applied', false,
       'conflict', true,
-      'server_record', to_jsonb(v_existing)
+      'status', 'conflict',
+      'server_record', to_jsonb(v_existing),
+      'record', to_jsonb(v_existing)
     );
   end if;
 
@@ -173,7 +181,7 @@ begin
         updated_by_device = left(trim(coalesce(p_device_id, '')), 120),
         updated_at = now()
     where workspace_owner = v_owner
-      and collection = p_collection
+      and collection = v_collection
       and record_id = trim(p_record_id)
     returning * into v_saved;
   else
@@ -182,7 +190,7 @@ begin
     )
     values (
       v_owner,
-      p_collection,
+      v_collection,
       trim(p_record_id),
       coalesce(p_payload, '{}'::jsonb),
       coalesce(p_deleted, false),
@@ -196,6 +204,7 @@ begin
   return jsonb_build_object(
     'applied', true,
     'conflict', false,
+    'status', 'ok',
     'record', to_jsonb(v_saved)
   );
 end;
@@ -241,12 +250,13 @@ begin
   end if;
 
   if p_action = 'add' then
-    -- Ensure owner row exists in teamRoster or count active non-owner team rows
+    -- Count active non-owner team rows (excluding this same record_id so updates/E2EE don't double-count)
     select count(*) into v_seat_count
     from public.pro_workspace_records
     where workspace_owner = v_owner
-      and collection = 'teamRoster'
+      and collection in ('teamRoster', 'team_roster')
       and deleted = false
+      and record_id <> v_record_id
       and lower(coalesce(payload ->> 'email', '')) <> v_owner
       and lower(coalesce(payload ->> 'email', '')) <> v_target_email;
 
@@ -279,9 +289,32 @@ begin
         update public.approved_clients
         set workspace_owner_email = v_owner,
             package_tier = 'pro',
-            status = 'ACTIVE'
+            role = 'PRINCIPAL_BROKER',
+            max_devices = 1,
+            status = 'ACTIVE',
+            expires_at = v_caller.expires_at
         where id = v_target.id;
       end if;
+    elsif v_target_email <> v_owner then
+      -- Auto-provision approved_clients license row for newly invited Seat 2 agent
+      insert into public.approved_clients (
+        email, phone, owner_name, agency_name, rera_number, city,
+        package_tier, role, status, max_devices, workspace_owner_email, expires_at
+      )
+      values (
+        v_target_email,
+        nullif(trim(coalesce(p_member_payload ->> 'phone', '')), ''),
+        coalesce(nullif(trim(coalesce(p_member_payload ->> 'name', '')), ''), 'Associate Closer'),
+        v_caller.agency_name,
+        v_caller.rera_number,
+        v_caller.city,
+        'pro',
+        'PRINCIPAL_BROKER',
+        'ACTIVE',
+        1,
+        v_owner,
+        v_caller.expires_at
+      );
     end if;
 
     insert into public.pro_workspace_records (
@@ -289,17 +322,21 @@ begin
     )
     values (
       v_owner, 'teamRoster', v_record_id,
-      coalesce(p_member_payload, '{}'::jsonb) || jsonb_build_object('email', v_target_email, 'workspaceOwner', v_owner),
+      coalesce(p_member_payload, '{}'::jsonb) || jsonb_build_object('id', v_record_id, 'email', v_target_email, 'workspaceOwner', v_owner),
       false, 1, v_caller_email
     )
     on conflict (workspace_owner, collection, record_id) do update
-    set payload = excluded.payload,
+    set payload = case
+          when coalesce((public.pro_workspace_records.payload ->> '_e2ee')::boolean, false)
+            then public.pro_workspace_records.payload
+          else excluded.payload
+        end,
         deleted = false,
         version = public.pro_workspace_records.version + 1,
         updated_by = v_caller_email,
         updated_at = now();
 
-    return jsonb_build_object('ok', true, 'seat_limit', 2, 'workspace_owner', v_owner);
+    return jsonb_build_object('ok', true, 'seat_limit', 2, 'workspace_owner', v_owner, 'record_id', v_record_id);
   elsif p_action = 'remove' then
     if v_target_email = v_owner then
       raise exception 'CANNOT_REMOVE_OWNER: Primary broker seat cannot be removed.' using errcode = '42501';
