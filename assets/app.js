@@ -6282,21 +6282,27 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
 
       leads.push({
         id: Date.now() + i + Math.floor(Math.random() * 1000),
+        name: name,
         fullName: name,
         phone: phone,
         email: email,
         temperature: temp,
-        status: 'REQUIREMENT_UNDERSTOOD',
-        stage: 'REQUIREMENT_UNDERSTOOD',
+        status: 'NEW',
+        stage: 'NEW',
         requirement: {
+          transactionType: intent,
           listingType: intent,
-          propertyType: 'RESIDENTIAL',
+          propertyCategory: 'RESIDENTIAL',
+          propertyType: `${bhk} BHK Flat`,
           bhk: bhk,
+          minBudget: Math.round(budget * 0.8),
           maxBudget: budget,
+          preferredLocations: [location],
           preferredLocalities: [location]
         },
         source: 'CSV_IMPORT',
-        createdAt: new Date().toISOString()
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
       });
     }
     return leads;
@@ -6404,13 +6410,13 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
     leads.forEach(l => {
       const r = [
         l.id || '',
-        l.fullName || '',
+        l.name || l.fullName || '',
         l.phone || '',
         l.email || '',
-        l.requirement?.listingType || 'BUY',
-        l.requirement?.maxBudget || 0,
+        l.requirement?.transactionType || l.requirement?.listingType || 'BUY',
+        l.requirement?.maxBudget || l.requirement?.budgetMax || 0,
         l.requirement?.bhk || '',
-        (l.requirement?.preferredLocalities || []).join('; '),
+        (l.requirement?.preferredLocations || l.requirement?.preferredLocalities || []).join('; '),
         l.stage || l.status || 'NEW',
         l.temperature || 'WARM',
         l.source || 'DIRECT',
@@ -6609,12 +6615,12 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         `;
         previewTable.querySelector('tbody').innerHTML = parsedItems.slice(0, 10).map(item => `
           <tr>
-            <td><strong>${esc(item.fullName)}</strong></td>
+            <td><strong>${esc(item.name || item.fullName)}</strong></td>
             <td>${esc(item.phone)}</td>
             <td>${item.requirement?.bhk} BHK</td>
-            <td class="tnum">${formatPrice(item.requirement?.maxBudget, 'SALE')}</td>
-            <td>${esc(item.requirement?.preferredLocalities?.[0] || 'Thane')}</td>
-            <td><span class="badge" style="background:#ecfdf5;color:#047857;">${esc(item.requirement?.listingType)}</span></td>
+            <td class="tnum">${formatPrice(item.requirement?.maxBudget || item.requirement?.budgetMax, 'SALE')}</td>
+            <td>${esc((item.requirement?.preferredLocations || item.requirement?.preferredLocalities)?.[0] || 'Thane')}</td>
+            <td><span class="badge" style="background:#ecfdf5;color:#047857;">${esc(item.requirement?.transactionType || item.requirement?.listingType || 'BUY')}</span></td>
           </tr>
         `).join('') + (parsedItems.length > 10 ? `<tr><td colspan="6" style="text-align:center;color:#64748b;font-style:italic;">...and ${parsedItems.length - 10} more records</td></tr>` : '');
       } else {
@@ -6768,8 +6774,9 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         if (activeTab !== 'ALL' && l.temperature !== activeTab) return false;
         if (q) {
           const req = l.requirement || {};
-          const locStr = (req.preferredLocations || []).join(' ').toLowerCase();
-          const matchStr = `${l.name} ${l.phone} ${l.email || ''} ${locStr} ${req.bhk || ''}`.toLowerCase();
+          const locStr = (req.preferredLocations || req.preferredLocalities || []).join(' ').toLowerCase();
+          const dispName = l.name || l.fullName || '';
+          const matchStr = `${dispName} ${l.phone || ''} ${l.email || ''} ${locStr} ${req.bhk || ''}`.toLowerCase();
           if (!matchStr.includes(q)) return false;
         }
         return true;
@@ -6781,10 +6788,13 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
       }
 
       tbody.innerHTML = filtered.map(l => {
-        const init = initials(l.name);
+        const dispName = l.name || l.fullName || 'Buyer Lead';
+        const init = initials(dispName);
         const req = l.requirement || {};
-        const propInterest = req.bhk ? `${req.bhk} BHK in ${(req.preferredLocations || ['Thane'])[0]}` : '3 BHK Luxury Apartment';
-        const budgetStr = req.maxBudget ? formatPrice(req.maxBudget, req.transactionType || 'SALE') : '₹2.50 Cr';
+        const locs = req.preferredLocations || req.preferredLocalities || ['Thane'];
+        const propInterest = req.bhk ? `${req.bhk} BHK in ${locs[0] || 'Thane'}` : '3 BHK Luxury Apartment';
+        const budgetVal = req.maxBudget || req.budgetMax || 0;
+        const budgetStr = budgetVal ? formatPrice(budgetVal, req.transactionType || req.listingType || 'SALE') : '₹2.50 Cr';
         const tempClass = (l.temperature || 'HOT').toLowerCase();
         const tempLabel = l.temperature === 'HOT' ? '🔥 Hot' : l.temperature === 'WARM' ? '🟡 Warm' : '❄️ Cold';
         const lastContact = l.updatedAt ? new Date(l.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Today';
@@ -6795,7 +6805,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
               <div style="display:flex;align-items:center;gap:12px;">
                 <div class="deal-opp-avatar" style="width:34px;height:34px;font-size:12px;${l.temperature === 'WARM' ? 'background:#fef3c7;color:#d97706;' : l.temperature === 'COLD' ? 'background:#f1f5f9;color:#64748b;' : ''}">${init}</div>
                 <div>
-                  <div style="font-weight:700;color:#0f172a;">${esc(l.name)}</div>
+                  <div style="font-weight:700;color:#0f172a;">${esc(dispName)}</div>
                   <div style="font-size:12px;color:#64748b;margin-top:1px;">${esc(l.phone || '+91 98201 23456')}</div>
                 </div>
               </div>
@@ -7815,7 +7825,8 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
         const isAct = l.stage !== 'LOST' && l.temperature !== 'COLD';
         if (activeFilter === 'ACTIVE' && !isAct) return false;
         if (activeFilter === 'INACTIVE' && isAct) return false;
-        if (q && !`${l.name} ${l.phone} ${l.email || ''}`.toLowerCase().includes(q)) return false;
+        const dispName = l.name || l.fullName || '';
+        if (q && !`${dispName} ${l.phone || ''} ${l.email || ''}`.toLowerCase().includes(q)) return false;
         return true;
       });
 
@@ -7826,8 +7837,9 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
 
       tbody.innerHTML = filtered.map(l => {
         const isAct = l.stage !== 'LOST' && l.temperature !== 'COLD';
-        const init = initials(l.name);
-        const email = l.email || `${l.name.toLowerCase().replace(/\s+/g, '.')}@example.com`;
+        const dispName = l.name || l.fullName || 'Client';
+        const init = initials(dispName);
+        const email = l.email || `${dispName.toLowerCase().replace(/[^a-z0-9]+/g, '.') || 'client'}@example.com`;
         const lastContact = l.updatedAt ? new Date(l.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Yesterday';
 
         return `
@@ -7836,7 +7848,7 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
               <div style="display:flex;align-items:center;gap:12px;">
                 <div class="deal-opp-avatar" style="width:34px;height:34px;font-size:12px;${isAct ? '' : 'background:#f1f5f9;color:#64748b;'}">${init}</div>
                 <div>
-                  <div style="font-weight:700;color:#0f172a;">${esc(l.name)}</div>
+                  <div style="font-weight:700;color:#0f172a;">${esc(dispName)}</div>
                 </div>
               </div>
             </td>
