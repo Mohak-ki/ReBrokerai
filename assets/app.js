@@ -281,6 +281,11 @@
       }
       try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
     } else {
+      let prevEmail = '';
+      try { prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase(); } catch {}
+      if (prevEmail && prevEmail !== normalizedEmail) {
+        clearWorkspaceToEmpty();
+      }
       try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
     }
 
@@ -472,6 +477,11 @@
       localStorage.setItem('brokerai.user', JSON.stringify(state.user));
       localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
       if (state.isOwnerAuthenticated) {
+        let prevEmail = '';
+        try { prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase(); } catch {}
+        if (prevEmail && prevEmail !== email) {
+          clearWorkspaceToEmpty();
+        }
         localStorage.setItem('brokerai.owner_auth', 'true');
         localStorage.setItem('brokerai.lastAccountEmail', email);
       } else {
@@ -998,6 +1008,7 @@
       state?.user?.email &&
       state?.user?.role !== 'SUPER_ADMIN' &&
       !state?.isOwnerAuthenticated &&
+      !state?.isOwnerPreview &&
       getCurrentPlanIdSafe() === 'pro'
     );
   }
@@ -19799,17 +19810,18 @@ Best regards,
         };
       });
 
-      // Impersonate / Preview As Agent (only available to verified Super Admin)
+      // Impersonate / Preview As Agent UI tier (read-only memory preview; never mutates localStorage or syncs cloud)
       container.querySelectorAll('[data-admin-impersonate]').forEach(btn => {
         btn.onclick = () => {
           const tenantId = btn.dataset.adminImpersonate;
           const target = agencies.find(x => x.id === tenantId);
           if (target) {
             clearWorkspaceToEmpty();
+            if (typeof stopProCloudSync === 'function') stopProCloudSync();
             const pCode = normalizePlanId(target.plan || 'pro');
             lockedVerifiedPlan = pCode;
             state.currentPlan = pCode;
-            localStorage.setItem('brokerai.currentPlan', pCode);
+            state.isOwnerPreview = true;
             state.user = {
               fullName: target.ownerName,
               role: 'PRINCIPAL_BROKER',
@@ -19818,17 +19830,15 @@ Best regards,
               agencyName: target.agencyName,
               packageTier: pCode
             };
-            localStorage.setItem('brokerai.user', JSON.stringify(state.user));
             state.agencySettings = {
               ...state.agencySettings,
               agencyName: target.agencyName,
               contactPhone: target.phone,
               reraNumber: target.reraNumber || 'A51700012345'
             };
-            localStorage.setItem('brokerai.agencySettings', JSON.stringify(state.agencySettings));
             state.page = 'dashboard';
             window.location.hash = '#/dashboard';
-            showToast(`👁️ Now previewing workspace as ${target.ownerName} (${target.agencyName})`, 'success');
+            showToast(`👁️ Previewing ${target.ownerName} (${target.agencyName}) layout cleanly (Owner session preserved on refresh)`, 'info');
             render();
           }
         };
