@@ -6,5 +6,9 @@ window.__BROKERAI_CONFIG__ = {
   // Free Supabase Auth (Email OTP / Magic Link) + Whitelist Configuration (safe public publishable key; protected by Postgres RLS)
   supabaseUrl: 'https://rkbqhsdrukewjjitbtka.supabase.co',
   supabaseAnonKey: 'sb_publishable_S4QtqzceEEGXfeAvbbnfzQ_rY2gaKcI',
+  // Clerk Email OTP Auth (when clerkPublishableKey is set, OTP & sessions run through Clerk; leave empty to use Supabase Auth)
+  clerkPublishableKey: '',
+  clerkFrontendApi: '',
+  clerkJwtTemplate: '',
   adminWhatsApp: '917506215806'
 };

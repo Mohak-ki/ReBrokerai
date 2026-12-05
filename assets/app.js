@@ -21,15 +21,106 @@
     };
   }
 
+  function getClerkConfig() {
+    const cfg = (typeof window !== 'undefined' && window.__BROKERAI_CONFIG__) || {};
+    let lsPk = '';
+    let lsFapi = '';
+    let lsTpl = '';
+    try {
+      lsPk = localStorage.getItem('brokerai.clerkPublishableKey') || '';
+      lsFapi = localStorage.getItem('brokerai.clerkFrontendApi') || '';
+      lsTpl = localStorage.getItem('brokerai.clerkJwtTemplate') || '';
+    } catch {}
+    const publishableKey = String(cfg.clerkPublishableKey || lsPk || '').trim();
+    const frontendApi = String(cfg.clerkFrontendApi || lsFapi || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    const jwtTemplate = String(cfg.clerkJwtTemplate || lsTpl || '').trim();
+    return {
+      publishableKey,
+      frontendApi,
+      jwtTemplate,
+      configured: Boolean(publishableKey && /^pk_(test|live)_/i.test(publishableKey))
+    };
+  }
+
+  let clerkInstance = null;
+  let clerkLoadPromise = null;
+  let clerkOngoingFlow = null; // { mode: 'signIn' | 'signUp', obj, email }
+
+  async function ensureClerkLoaded() {
+    const cfg = getClerkConfig();
+    if (!cfg.configured) return null;
+    if (clerkInstance && clerkInstance.loaded) return clerkInstance;
+    if (clerkLoadPromise) return clerkLoadPromise;
+
+    clerkLoadPromise = (async () => {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+      if (!window.Clerk) {
+        await new Promise((resolve, reject) => {
+          const existing = document.querySelector('script[data-rebroker-clerk="true"]');
+          if (existing) {
+            if (window.Clerk) return resolve();
+            existing.addEventListener('load', () => resolve(), { once: true });
+            existing.addEventListener('error', () => reject(new Error('Failed to load Clerk script.')), { once: true });
+            return;
+          }
+          const s = document.createElement('script');
+          s.async = true;
+          s.crossOrigin = 'anonymous';
+          s.setAttribute('data-rebroker-clerk', 'true');
+          s.setAttribute('data-clerk-publishable-key', cfg.publishableKey);
+          s.src = cfg.frontendApi
+            ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@5/dist/clerk.browser.js`
+            : 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js';
+          s.onload = () => resolve();
+          s.onerror = () => reject(new Error('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.'));
+          document.head.appendChild(s);
+        });
+      }
+      if (!window.Clerk) throw new Error('Clerk SDK did not initialize.');
+      const inst = typeof window.Clerk === 'function' ? new window.Clerk(cfg.publishableKey) : window.Clerk;
+      if (!inst.loaded) {
+        await inst.load({ publishableKey: cfg.publishableKey });
+      }
+      clerkInstance = inst;
+      return inst;
+    })().catch((err) => {
+      clerkLoadPromise = null;
+      throw err;
+    });
+
+    return clerkLoadPromise;
+  }
+
+  async function getClerkSessionJwt(skipCache = false) {
+    const cfg = getClerkConfig();
+    if (!cfg.configured) return null;
+    const clerk = await ensureClerkLoaded();
+    if (!clerk?.session) return null;
+    const opts = {};
+    if (cfg.jwtTemplate) opts.template = cfg.jwtTemplate;
+    if (skipCache) opts.skipCache = true;
+    const tok = await clerk.session.getToken(Object.keys(opts).length ? opts : undefined);
+    return tok || null;
+  }
+
   let refreshTokenInFlight = null;
 
   async function refreshSupabaseAccessTokenOnce() {
-    const refreshToken = (typeof state !== 'undefined' && state?.refreshToken)
-      || (() => { try { return localStorage.getItem('brokerai.refreshToken') || ''; } catch { return ''; } })();
-    if (!refreshToken) return null;
     if (refreshTokenInFlight) return refreshTokenInFlight;
     refreshTokenInFlight = (async () => {
       try {
+        if (getClerkConfig().configured) {
+          const clerkTok = await getClerkSessionJwt(true);
+          if (clerkTok) {
+            if (typeof state !== 'undefined' && state) state.token = clerkTok;
+            try { localStorage.setItem('brokerai.token', clerkTok); } catch {}
+            return clerkTok;
+          }
+          return null;
+        }
+        const refreshToken = (typeof state !== 'undefined' && state?.refreshToken)
+          || (() => { try { return localStorage.getItem('brokerai.refreshToken') || ''; } catch { return ''; } })();
+        if (!refreshToken) return null;
         const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
           method: 'POST',
           body: { refresh_token: refreshToken },
@@ -56,26 +147,44 @@
     return refreshTokenInFlight;
   }
 
-  async function supabaseRequest(path, { method = 'GET', body = null, bearerToken = null, prefer = null, _retriedRefresh = false } = {}) {
+  async function supabaseRequest(path, { method = 'GET', body = null, bearerToken = null, prefer = null, timeoutMs = 15000, _retriedRefresh = false } = {}) {
     const { url, anonKey, configured } = getSupabaseConfig();
     if (!configured) {
       throw new Error('SUPABASE_NOT_CONFIGURED');
+    }
+    let effectiveToken = bearerToken;
+    if (effectiveToken && !_retriedRefresh && getClerkConfig().configured && typeof state !== 'undefined' && effectiveToken === state?.token && typeof isJwtExpired === 'function' && isJwtExpired(effectiveToken)) {
+      const fresh = await refreshSupabaseAccessTokenOnce();
+      if (fresh) effectiveToken = fresh;
     }
     const headers = {
       apikey: anonKey,
       'Content-Type': 'application/json'
     };
-    if (bearerToken) headers.Authorization = `Bearer ${bearerToken}`;
+    if (effectiveToken) headers.Authorization = `Bearer ${effectiveToken}`;
     if (prefer) headers.Prefer = prefer;
-    const res = await fetch(`${url}${path}`, {
-      method,
-      headers,
-      body: body !== null ? JSON.stringify(body) : undefined
-    });
-    if (res.status === 401 && bearerToken && !_retriedRefresh && !String(path).includes('/auth/v1/token')) {
+    const ctrl = (typeof AbortController !== 'undefined' && timeoutMs > 0) ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    let res;
+    try {
+      res = await fetch(`${url}${path}`, {
+        method,
+        headers,
+        body: body !== null ? JSON.stringify(body) : undefined,
+        signal: ctrl ? ctrl.signal : undefined
+      });
+    } catch (netErr) {
+      if (netErr?.name === 'AbortError') {
+        throw new Error('Request timed out after 15 seconds. Please check your internet connection and retry.');
+      }
+      throw netErr;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (res.status === 401 && effectiveToken && !_retriedRefresh && !String(path).includes('/auth/v1/token')) {
       const nextToken = await refreshSupabaseAccessTokenOnce();
       if (nextToken) {
-        return supabaseRequest(path, { method, body, bearerToken: nextToken, prefer, _retriedRefresh: true });
+        return supabaseRequest(path, { method, body, bearerToken: nextToken, prefer, timeoutMs, _retriedRefresh: true });
       }
     }
     const text = await res.text();
@@ -208,10 +317,105 @@
     } catch {}
   }
 
+  async function sendEmailOtpClerk(email) {
+    const normalized = String(email || '').trim().toLowerCase();
+    const clerk = await ensureClerkLoaded();
+    if (!clerk) throw new Error('Clerk is not configured.');
+    if (clerk.user || clerk.session) {
+      try { await clerk.signOut(); } catch {}
+    }
+    try {
+      const si = await clerk.client.signIn.create({ identifier: normalized });
+      const emailFactor = (si.supportedFirstFactors || []).find(f => f.strategy === 'email_code');
+      if (!emailFactor) {
+        throw new Error('Enable Email verification code in Clerk Dashboard -> User & Authentication.');
+      }
+      await si.prepareFirstFactor({ strategy: 'email_code', emailAddressId: emailFactor.emailAddressId });
+      clerkOngoingFlow = { mode: 'signIn', obj: si, email: normalized };
+      return true;
+    } catch (err) {
+      const firstErr = err?.errors?.[0];
+      const code = firstErr?.code || '';
+      const rawMsg = String(firstErr?.longMessage || firstErr?.message || err?.message || '');
+      if (code === 'form_identifier_not_found') {
+        try {
+          const su = await clerk.client.signUp.create({ emailAddress: normalized });
+          await su.prepareEmailAddressVerification({ strategy: 'email_code' });
+          clerkOngoingFlow = { mode: 'signUp', obj: su, email: normalized };
+          return true;
+        } catch (suErr) {
+          const suFirst = suErr?.errors?.[0];
+          const suCode = suFirst?.code || '';
+          const suMsg = String(suFirst?.longMessage || suFirst?.message || suErr?.message || '');
+          if (suCode.includes('not_allowed') || suMsg.toLowerCase().includes('restricted')) {
+            throw new Error('Access restricted to invited brokerage partners. Contact Admin to activate your email.');
+          }
+          throw new Error(suMsg || 'Could not send Clerk OTP code.');
+        }
+      }
+      if (code === 'too_many_requests' || rawMsg.toLowerCase().includes('too many')) {
+        throw new Error('Too many OTP requests. Please wait ~30 seconds before retrying.');
+      }
+      throw new Error(rawMsg || 'Could not send Clerk verification code.');
+    }
+  }
+
+  async function verifyEmailOtpClerk(email, otpCode) {
+    const normalized = String(email || '').trim().toLowerCase();
+    const token = String(otpCode || '').replace(/[^0-9a-zA-Z]/g, '').trim();
+    const clerk = await ensureClerkLoaded();
+    if (!clerk || !clerkOngoingFlow || clerkOngoingFlow.email !== normalized) {
+      throw new Error('Verification session expired. Please request a fresh 6-digit code.');
+    }
+    let attemptRes = null;
+    try {
+      if (clerkOngoingFlow.mode === 'signUp') {
+        attemptRes = await clerkOngoingFlow.obj.attemptEmailAddressVerification({ code: token });
+      } else {
+        attemptRes = await clerkOngoingFlow.obj.attemptFirstFactor({ strategy: 'email_code', code: token });
+      }
+    } catch (err) {
+      const firstErr = err?.errors?.[0];
+      throw new Error(firstErr?.longMessage || firstErr?.message || err?.message || 'Invalid or expired verification code.');
+    }
+    if (!attemptRes || attemptRes.status !== 'complete' || !attemptRes.createdSessionId) {
+      throw new Error('Verification incomplete. Please request a fresh code or check Clerk passwordless settings.');
+    }
+    await clerk.setActive({ session: attemptRes.createdSessionId });
+    clerkOngoingFlow = null;
+
+    const accessToken = await getClerkSessionJwt(true);
+    if (!accessToken) {
+      try { await clerk.signOut(); } catch {}
+      throw new Error('Clerk signed in, but could not generate a Supabase session token.');
+    }
+
+    const jwtEmail = getJwtEmailFromToken(accessToken);
+    if (!jwtEmail) {
+      try { await clerk.signOut(); } catch {}
+      throw new Error('Clerk token is missing "email" claim. Add {"role":"authenticated","email":"{{user.primary_email_address}}"} in Clerk -> Sessions -> Customize session token.');
+    }
+
+    let clientRow = null;
+    try {
+      clientRow = await fetchApprovedClientRow(normalized, accessToken);
+      await registerClientDeviceSupabase(accessToken, clientRow);
+    } catch (authErr) {
+      try { await clerk.signOut(); } catch {}
+      throw authErr;
+    }
+
+    try { localStorage.setItem('brokerai.authProvider', 'clerk'); } catch {}
+    return { session: { access_token: accessToken, refresh_token: '' }, clientRow };
+  }
+
   async function sendEmailOtpSupabase(email) {
     const normalized = String(email || '').trim().toLowerCase();
     if (!normalized || !normalized.includes('@')) {
       throw new Error('Please enter a valid email address.');
+    }
+    if (getClerkConfig().configured) {
+      return sendEmailOtpClerk(normalized);
     }
     try {
       // create_user: false guarantees ONLY pre-invited/approved clients in Supabase can receive an OTP
@@ -226,7 +430,9 @@
         throw new Error('Access restricted to invited brokerage partners. Contact Admin to activate your email.');
       }
       if (err.status === 429 || m.includes('rate limit') || m.includes('security purposes')) {
-        throw new Error('Please wait a few seconds before requesting another OTP.');
+        const secMatch = m.match(/after\s+(\d+)\s+second/i);
+        const waitSec = secMatch ? Number(secMatch[1]) : 60;
+        throw new Error(`Please wait ${waitSec} seconds before requesting another OTP.`);
       }
       throw err;
     }
@@ -338,6 +544,9 @@
   }
 
   async function verifyEmailOtpSupabase(email, otpCode) {
+    if (getClerkConfig().configured) {
+      return verifyEmailOtpClerk(email, otpCode);
+    }
     const normalized = String(email || '').trim().toLowerCase();
     const token = String(otpCode || '').replace(/[^0-9a-zA-Z]/g, '').trim();
     const session = await supabaseRequest('/auth/v1/verify', {
@@ -352,6 +561,7 @@
     const clientRow = await fetchApprovedClientRow(normalized, session.access_token);
     // Enforce global 2-device login limit on Supabase before granting workspace session
     await registerClientDeviceSupabase(session.access_token, clientRow);
+    try { localStorage.setItem('brokerai.authProvider', 'supabase'); } catch {}
     return { session, clientRow };
   }
 
@@ -698,7 +908,9 @@
         if (k.startsWith('brokerai.e2eeDeviceKey.')) localStorage.removeItem(k);
       });
     } catch {}
-    if (typeof state !== 'undefined' && state) state.e2eeLocked = false;
+    try {
+      if (typeof state !== 'undefined' && state) state.e2eeLocked = false;
+    } catch {}
   }
 
   function hasEncryptedLocalRecords() {
@@ -2395,7 +2607,7 @@ const demoDocuments = [
   function clearAuthSessionStorage() {
     try {
       [
-        'brokerai.token', 'brokerai.refreshToken', 'brokerai.user', 'brokerai.demo',
+        'brokerai.token', 'brokerai.refreshToken', 'brokerai.authProvider', 'brokerai.user', 'brokerai.demo',
         'brokerai.owner_auth', 'brokerai.activeLicense', 'brokerai.boundDevices',
         'brokerai.lastAccountEmail', 'brokerai.cleanStart', 'brokerai.sampleDismissed',
         'brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
@@ -2495,19 +2707,29 @@ const demoDocuments = [
     if (storedUser) parsedUser = JSON.parse(storedUser);
   } catch (e) {}
 
+  let isClerkBootPending = false;
+  try {
+    isClerkBootPending = Boolean(
+      getClerkConfig().configured &&
+      localStorage.getItem('brokerai.authProvider') === 'clerk' &&
+      storedToken &&
+      parsedUser
+    );
+  } catch {}
+
   const hasValidStoredSession = Boolean(
     storedToken &&
     storedToken !== 'demo-vip-token' &&
     parsedUser &&
     (parsedUser.email || parsedUser.fullName) &&
-    !isJwtExpired(storedToken)
+    (!isJwtExpired(storedToken) || isClerkBootPending)
   );
   if (storedToken && !hasValidStoredSession) {
     storedToken = null;
     storedRefreshToken = null;
     parsedUser = null;
     isOwnerAuth = false;
-    clearAuthSessionStorage();
+    try { clearAuthSessionStorage(); } catch {}
   }
 
   const initialUser = hasValidStoredSession ? parsedUser : null;
@@ -4524,6 +4746,8 @@ const demoDocuments = [
     document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
 
     const sbCfg = getSupabaseConfig();
+    const clerkCfg = getClerkConfig();
+    const isClerkActive = clerkCfg.configured;
     const isOtpStep = (state.authStep === 'OTP');
     const waAccessUrl = `https://wa.me/${sbCfg.adminWhatsApp || '917506215806'}?text=${encodeURIComponent('Hello! I would like to request an invited brokerage license for ReBrokerAI.')}`;
 
@@ -4542,12 +4766,12 @@ const demoDocuments = [
 
           <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 11px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:999px;font-size:11px;font-weight:700;color:#475569;margin-bottom:12px;">
             <span>🔒</span>
-            <span>Invite-Only Partner Portal</span>
+            <span>${isClerkActive ? 'Instant Clerk Email OTP · Partner Portal' : 'Invite-Only Partner Portal'}</span>
           </div>
 
           <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Partner Sign In</h1>
           <p style="color:#64748b;font-size:13.5px;margin:0 0 18px;line-height:1.5;">
-            Enter your pre-approved email address to receive a private login link or 6-digit OTP code.
+            ${isClerkActive ? 'Enter your authorized email address to receive an instant 6-digit OTP verification code.' : 'Enter your pre-approved email address to receive a private login link or 6-digit OTP code.'}
           </p>
 
           <div id="auth-error-box">
@@ -4651,7 +4875,7 @@ const demoDocuments = [
             await sendEmailOtpSupabase(email);
             state.authEmail = email;
             state.authStep = 'OTP';
-            showToast('✓ Check your email! Click the Log In link or enter your 6-digit OTP.', 'success');
+            showToast(isClerkActive ? '✓ 6-digit OTP sent via Clerk! Check your inbox.' : '✓ Check your email! Click the Log In link or enter your 6-digit OTP.', 'success');
             authView('otp');
           } catch (err) {
             if (errBox) {
@@ -4660,7 +4884,7 @@ const demoDocuments = [
             showToast(err.message || 'Access restricted', 'error');
             if (sendBtn) {
               sendBtn.disabled = false;
-              sendBtn.textContent = 'Send Private Login Link / OTP →';
+              sendBtn.textContent = isClerkActive ? 'Send 6-Digit OTP Code →' : 'Send Private Login Link / OTP →';
             }
           }
         };
@@ -4683,10 +4907,12 @@ const demoDocuments = [
         </div>
         <h1 style="font-size:22px;font-weight:800;color:#0f172a;margin:0 0 6px;letter-spacing:-0.02em;">Check Your Email</h1>
         <p style="color:#64748b;font-size:13.5px;margin:0 0 14px;line-height:1.5;">
-          We sent a private login email to <strong style="color:#0f172a;">${esc(displayEmail)}</strong>.
+          We sent a ${isClerkActive ? '6-digit verification code' : 'private login email'} to <strong style="color:#0f172a;">${esc(displayEmail)}</strong>.
         </p>
         <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin:0 0 16px;font-size:12px;color:#475569;text-align:left;line-height:1.45;">
-          <strong>2 ways to verify:</strong> Click the <strong>Log In</strong> link inside your email to open automatically, <em>or</em> enter the 6-digit OTP below if your email shows numbers.
+          ${isClerkActive
+            ? '<strong>Enter your 6-digit code</strong> from your email inbox (arrives in ~1–3 seconds via Clerk).'
+            : '<strong>2 ways to verify:</strong> Click the <strong>Log In</strong> link inside your email to open automatically, <em>or</em> enter the 6-digit OTP below if your email shows numbers.'}
         </div>
 
         <div id="otp-verify-error"></div>
@@ -4722,7 +4948,9 @@ const demoDocuments = [
     const errEl = document.querySelector('#otp-verify-error');
     const resendBtn = document.querySelector('#resend-otp-btn');
 
-    let resendSeconds = 30;
+    const initialResendWait = isClerkActive ? 15 : 60;
+    if (resendBtn) resendBtn.textContent = `Resend in ${initialResendWait}s`;
+    let resendSeconds = initialResendWait;
     const resendInterval = setInterval(() => {
       resendSeconds--;
       if (!document.querySelector('#resend-otp-btn')) {
@@ -13268,8 +13496,17 @@ Password: *${pass}*
       if (typeof stopProCloudSync === 'function') stopProCloudSync();
       const tokenToRevoke = state.token;
       try {
-        await unregisterClientDeviceSupabase(tokenToRevoke);
+        await Promise.race([
+          unregisterClientDeviceSupabase(tokenToRevoke),
+          new Promise(r => setTimeout(r, 2500))
+        ]);
       } catch {}
+      if (getClerkConfig().configured) {
+        try {
+          const clerk = await ensureClerkLoaded();
+          if (clerk?.user || clerk?.session) await clerk.signOut();
+        } catch {}
+      }
       clearAuthSessionStorage();
       lockedVerifiedPlan = null;
       lockedVerifiedRole = null;
@@ -20432,16 +20669,17 @@ Best regards,
 
       const hostOrigin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin : 'https://www.rebrokerai.in';
       const planTitle = plan === 'agency' ? 'Agency Elite (₹3,000/mo)' : (plan === 'pro' ? 'Pro Closer (₹1,200/mo)' : 'Starter Solo (₹600/mo)');
-      const waText = `Hello ${ownerName} Ji!%0A%0AYour *ReBrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been activated.%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${email}%0A⚡ *How to Sign In:* Enter your authorized email above, then click the private Log In link sent to your inbox (or enter 6-digit OTP).`;
+      const clerkOn = getClerkConfig().configured;
+      const waText = `Hello ${ownerName} Ji!%0A%0AYour *ReBrokerAI ${planTitle}* package for *${agencyName}* (MahaRERA: ${reraNumber}) has been activated.%0A%0A🔑 *Private Partner Login Link:*%0A${hostOrigin}/%23/login%0A%0A✉️ *Authorized Email:* ${email}%0A⚡ *How to Sign In:* Enter your authorized email above, then ${clerkOn ? 'enter the 6-digit OTP sent to your inbox' : 'click the private Log In link sent to your inbox (or enter 6-digit OTP)'}.`;
       const waUrl = `https://api.whatsapp.com/send?phone=${phone.replace(/[^0-9]/g, '')}&text=${waText}`;
 
       logAuditEvent(`👑 Granted package ${planTitle} to ${agencyName} for ${ownerName} (${email})`);
       if (syncRes.synced) {
-        showToast(`✓ Synced ${agencyName} to Supabase! Ensure ${email} exists in Supabase Auth Users.`, 'success');
+        showToast(clerkOn ? `✓ Synced ${agencyName} to Supabase! Partner can sign in immediately via Clerk OTP.` : `✓ Synced ${agencyName} to Supabase! Ensure ${email} exists in Supabase Auth Users.`, 'success');
       } else if (syncRes.error) {
         showToast(`⚠️ Saved locally, but Supabase grant failed: ${syncRes.error}`, 'error');
       } else {
-        showToast(`✓ Saved ${agencyName}! Remember to add ${email} in Supabase Auth Users.`, 'success');
+        showToast(clerkOn ? `✓ Saved ${agencyName}! Partner can sign in via Clerk OTP.` : `✓ Saved ${agencyName}! Remember to add ${email} in Supabase Auth Users.`, 'success');
       }
       close();
       window.open(waUrl, '_blank');
@@ -20632,7 +20870,12 @@ Best regards,
   }
 
   window.addEventListener('hashchange', () => {
-    const hash = (window.location.hash || '').replace(/^#\/?/, '');
+    const rawH = window.location.hash || '';
+    if (rawH.includes('access_token=') || rawH.includes('error_description=')) {
+      handleSupabaseMagicLinkRedirect();
+      return;
+    }
+    const hash = rawH.replace(/^#\/?/, '');
     const cleanPage = hash.split('?')[0];
     if (cleanPage) state.page = cleanPage;
     render();
@@ -20731,14 +20974,12 @@ Best regards,
   window.promptEnableE2EEModal = promptEnableE2EEModal;
   window.promptUnlockE2EEModal = promptUnlockE2EEModal;
   window.promptDisableE2EEModal = promptDisableE2EEModal;
+  window.getClerkConfig = getClerkConfig;
+  window.ensureClerkLoaded = ensureClerkLoaded;
+  window.sendEmailOtpSupabase = sendEmailOtpSupabase;
+  window.verifyEmailOtpSupabase = verifyEmailOtpSupabase;
 
-  if (typeof initMasterSessionTracker === 'function') initMasterSessionTracker();
-  const rawHashBoot = (window.location.hash || '');
-  const rawSearchBoot = (window.location.search || '');
-  const hasCallbackBoot = rawHashBoot.includes('access_token=') || rawHashBoot.includes('error_description=') || rawSearchBoot.includes('error_description=');
-  if (hasCallbackBoot) {
-    handleSupabaseMagicLinkRedirect();
-  } else {
+  async function runNormalBoot() {
     if (isE2EEEnabled()) {
       const sPass = getSessionE2EEPass();
       if (sPass) {
@@ -20755,5 +20996,40 @@ Best regards,
     }
     if (state.token) syncSupabaseClientSessionOnBoot();
     render();
+  }
+
+  if (typeof initMasterSessionTracker === 'function') initMasterSessionTracker();
+  const rawHashBoot = (window.location.hash || '');
+  const rawSearchBoot = (window.location.search || '');
+  const hasCallbackBoot = rawHashBoot.includes('access_token=') || rawHashBoot.includes('error_description=') || rawSearchBoot.includes('error_description=');
+  if (hasCallbackBoot) {
+    handleSupabaseMagicLinkRedirect();
+  } else if (getClerkConfig().configured && (localStorage.getItem('brokerai.authProvider') === 'clerk' || (state.token && isJwtExpired(state.token)))) {
+    // Refresh short-lived Clerk JWT before first render so authenticated tabs stay signed in across reloads
+    if (app) {
+      app.innerHTML = `<main class="auth"><section class="otp-auth-card" style="max-width:420px;text-align:center;"><div class="otp-brand" style="justify-content:center;"><span>ReBrokerAI</span></div><h2 style="margin:8px 0;font-size:18px;color:#0f172a;">Restoring Verified Session...</h2><p style="font-size:13px;color:#64748b;margin:0;">Refreshing encrypted Clerk session token.</p></section></main>`;
+    }
+    (async () => {
+      try {
+        const clerk = await ensureClerkLoaded();
+        if (clerk?.session) {
+          const freshTok = await getClerkSessionJwt(true);
+          if (freshTok) {
+            state.token = freshTok;
+            try { localStorage.setItem('brokerai.token', freshTok); } catch {}
+          }
+        } else if (localStorage.getItem('brokerai.authProvider') === 'clerk') {
+          clearAuthSessionStorage();
+          state.token = null;
+          state.user = null;
+        }
+      } catch {}
+      runNormalBoot();
+    })();
+  } else {
+    if (getClerkConfig().configured) {
+      ensureClerkLoaded().catch(() => {});
+    }
+    runNormalBoot();
   }
 })();
