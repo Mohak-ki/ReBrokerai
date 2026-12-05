@@ -4798,8 +4798,9 @@ const demoDocuments = [
               <input class="phone-input" id="auth-email-input" type="email" autocomplete="email" placeholder="partner@agency.in" required autofocus value="${esc(state.authEmail || '')}" style="letter-spacing:0;" />
             </div>
 
+            <div id="clerk-captcha" style="margin-bottom:8px;"></div>
             <button class="button primary" id="send-otp-btn" type="submit" style="width:100%;justify-content:center;padding:12px;font-size:14px;font-weight:750;background:#0f172a;border-color:#0f172a;border-radius:12px;box-shadow:0 4px 14px rgba(15,23,42,0.18);">
-              Send Private Login Link / OTP →
+              ${isClerkActive ? 'Send 6-Digit OTP Code →' : 'Send Private Login Link / OTP →'}
             </button>
           </form>
 
@@ -4821,6 +4822,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v221 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}

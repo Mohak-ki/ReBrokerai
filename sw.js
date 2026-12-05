@@ -1,11 +1,11 @@
-const CACHE_NAME = 'brokerai-v220';
+const CACHE_NAME = 'brokerai-v221';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=220',
+  './config.js?v=221',
   './manifest.json',
-  './assets/styles.css?v=220',
-  './assets/app.js?v=220',
+  './assets/styles.css?v=221',
+  './assets/app.js?v=221',
   './assets/icon-192.svg',
   './assets/thane-residences.jpg'
 ];
@@ -37,7 +37,7 @@ self.addEventListener('fetch', (event) => {
   const reqUrl = new URL(req.url);
   const isSameOrigin = reqUrl.origin === self.location.origin;
   const fetchReq = isSameOrigin
-    ? new Request(req, { cache: 'no-cache' })
+    ? new Request(req, { cache: 'no-store' })
     : req;
 
   event.respondWith(
