@@ -72,8 +72,8 @@
           s.setAttribute('data-rebroker-clerk', 'true');
           s.setAttribute('data-clerk-publishable-key', cfg.publishableKey);
           s.src = cfg.frontendApi
-            ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@5/dist/clerk.browser.js`
-            : 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js';
+            ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`
+            : 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6/dist/clerk.browser.js';
           s.onload = done;
           s.onerror = () => { try { s.remove(); } catch {} fail('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.'); };
           document.head.appendChild(s);
