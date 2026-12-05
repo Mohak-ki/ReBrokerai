@@ -325,6 +325,18 @@
     const normalized = String(email || '').trim().toLowerCase();
     const clerk = await ensureClerkLoaded();
     if (!clerk) throw new Error('Clerk is not configured.');
+    if (clerkOngoingFlow?.mode === 'secondFactor' && clerkOngoingFlow?.email === normalized && clerkOngoingFlow?.obj) {
+      const sf = (clerkOngoingFlow.obj.supportedSecondFactors || []).find(f => f.strategy === 'email_code');
+      if (sf) {
+        try {
+          await clerkOngoingFlow.obj.prepareSecondFactor({
+            strategy: 'email_code',
+            ...(sf.emailAddressId ? { emailAddressId: sf.emailAddressId } : {})
+          });
+          return true;
+        } catch {}
+      }
+    }
     if (clerk.user || clerk.session) {
       try { await clerk.signOut(); } catch {}
     }
@@ -375,12 +387,27 @@
     try {
       if (clerkOngoingFlow.mode === 'signUp') {
         attemptRes = await clerkOngoingFlow.obj.attemptEmailAddressVerification({ code: token });
+      } else if (clerkOngoingFlow.mode === 'secondFactor') {
+        attemptRes = await clerkOngoingFlow.obj.attemptSecondFactor({ strategy: 'email_code', code: token });
       } else {
         attemptRes = await clerkOngoingFlow.obj.attemptFirstFactor({ strategy: 'email_code', code: token });
       }
     } catch (err) {
       const firstErr = err?.errors?.[0];
       throw new Error(firstErr?.longMessage || firstErr?.message || err?.message || 'Invalid or expired verification code.');
+    }
+    if (attemptRes && (attemptRes.status === 'needs_second_factor' || attemptRes.status === 'needs_client_trust')) {
+      const emailSecondFactor = (attemptRes.supportedSecondFactors || []).find(f => f.strategy === 'email_code');
+      if (emailSecondFactor) {
+        await attemptRes.prepareSecondFactor({
+          strategy: 'email_code',
+          ...(emailSecondFactor.emailAddressId ? { emailAddressId: emailSecondFactor.emailAddressId } : {})
+        });
+        clerkOngoingFlow = { mode: 'secondFactor', obj: attemptRes, email: normalized };
+        const sfErr = new Error('New device verification required! Enter the 2nd 6-digit security code just sent to your email.');
+        sfErr.code = 'CLERK_SECOND_FACTOR_REQUIRED';
+        throw sfErr;
+      }
     }
     if (!attemptRes || attemptRes.status !== 'complete' || !attemptRes.createdSessionId) {
       if (Array.isArray(attemptRes?.missingFields) && attemptRes.missingFields.includes('password')) {
@@ -5033,6 +5060,24 @@ const demoDocuments = [
         render();
       } catch (err) {
         verifying = false;
+        if (err?.code === 'CLERK_SECOND_FACTOR_REQUIRED') {
+          boxes.forEach(b => {
+            if (b) {
+              b.value = '';
+              b.classList.remove('filled');
+            }
+          });
+          if (verifyBtn) {
+            verifyBtn.disabled = false;
+            verifyBtn.textContent = 'Verify Device Code →';
+          }
+          if (errEl) {
+            errEl.innerHTML = `<div class="notice warn" style="margin-bottom:14px;text-align:left;background:#fffbeb;border:1px solid #fde68a;color:#92400e;">🔐 ${esc(err.message)}</div>`;
+          }
+          showToast('🔐 New device check: Enter the 2nd 6-digit code sent to your email.', 'info');
+          boxes[0]?.focus();
+          return;
+        }
         if (verifyBtn) {
           verifyBtn.disabled = false;
           verifyBtn.textContent = 'Verify & Enter Workspace →';
@@ -5442,7 +5487,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
   }
 
   async function siteVisitDrawer(defaultLeadId = null, defaultPropertyId = null, existingVisit = null) {
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const leads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const properties = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
     const isPro = isProCloserUser();
@@ -7112,7 +7157,7 @@ Best regards,
 
   // --- LEAD DRAWER (MOBILE & TOUCH OPTIMIZED) ---
   function leadDrawer(lead = null) {
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const leadObj = (typeof lead === 'object' && lead !== null) ? lead : (typeof lead === 'number' || typeof lead === 'string') ? ((state.leads && state.leads.length ? state.leads : getStoredLeads()).find(l => String(l.id) === String(lead)) || null) : null;
     const caps = getPlanCapabilities();
     const currentLeadsCount = (state.leads || []).length;
@@ -9049,7 +9094,7 @@ ${agencyBranding}
   }
 
   function propertyDrawer(property = null) {
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const propObj = (typeof property === 'object' && property !== null) ? property : (typeof property === 'number' || typeof property === 'string') ? ((state.properties && state.properties.length ? state.properties : getStoredProperties()).find(p => String(p.id) === String(property)) || null) : null;
     const caps = getPlanCapabilities();
     const currentPropsCount = (state.properties || []).length;
@@ -12177,7 +12222,7 @@ Best regards,
   }
 
   function dealDrawer(deal = null) {
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const dealObj = (typeof deal === 'object' && deal !== null)
       ? deal
       : (typeof deal === 'number' || typeof deal === 'string')
@@ -14387,13 +14432,22 @@ Password: *${pass}*
       return;
     }
 
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
     const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const s = state.agencySettings || defaultAgencySettings;
 
-    const prop = property || allProps.find(p => p.listingType === 'RENT') || allProps[0];
-    const client = lead || allLeads.find(l => l.requirement?.transactionType === 'RENT') || allLeads[0];
+    const prop = property || allProps.find(p => p.listingType === 'RENT') || allProps[0] || {
+      id: null,
+      title: 'Draft Premises',
+      price: 38000,
+      area: 785,
+      propertyCategory: 'RESIDENTIAL',
+      ownerName: 'Suresh Patil',
+      society: 'Rodas Enclave',
+      location: 'Hiranandani Estate, Thane West - 400607'
+    };
+    const client = lead || allLeads.find(l => l.requirement?.transactionType === 'RENT') || allLeads[0] || null;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
@@ -15079,13 +15133,22 @@ Password: *${pass}*
       return;
     }
 
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const allProps = (state.properties && state.properties.length) ? state.properties : getStoredProperties();
     const allLeads = (state.leads && state.leads.length) ? state.leads : getStoredLeads();
     const s = state.agencySettings || defaultAgencySettings;
 
-    const prop = property || allProps[0];
-    const client = lead || allLeads[0];
+    const prop = property || allProps[0] || {
+      id: null,
+      title: 'Residential Allotment Draft',
+      price: 14800000,
+      bhk: 2,
+      area: 785,
+      society: 'Rodas Enclave',
+      builderName: 'Hiranandani Group',
+      mahaReraId: 'P51700028890'
+    };
+    const client = lead || allLeads[0] || null;
 
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
@@ -15261,7 +15324,7 @@ Password: *${pass}*
       return;
     }
   
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     let leads = state.leads;
     let properties = state.properties;
     const s = state.agencySettings || defaultAgencySettings;
@@ -15313,7 +15376,12 @@ Password: *${pass}*
               <label>Link Existing CRM Buyer (Optional)</label>
               <select class="select" id="receipt-lead-select" name="leadId">
                 <option value="">-- Choose Lead to Auto-fill or Enter Below --</option>
-                ${leads.map(l => `<option value="${l.id}">${esc(l.name)} (${esc(l.phone)}) - ${esc(l.requirement || 'Buyer')}</option>`).join('')}
+                ${leads.map(l => {
+                  const reqSummary = typeof l.requirement === 'string'
+                    ? l.requirement
+                    : (l.requirement?.propertyType || (l.requirement?.bhk ? `${l.requirement.bhk} BHK` : (l.requirement?.preferredLocations?.[0] || 'Buyer')));
+                  return `<option value="${l.id}">${esc(l.name)} (${esc(l.phone)}) - ${esc(reqSummary)}</option>`;
+                }).join('')}
               </select>
             </div>
             <div class="field">
@@ -18045,7 +18113,7 @@ Best regards,
   }
 
   function commissionDrawer(comm = null) {
-    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .spotlight-backdrop').forEach(b => b.remove());
+    document.querySelectorAll('.modal-backdrop, .drawer-backdrop, .drawer, .spotlight-backdrop').forEach(b => b.remove());
     const commObj = (typeof comm === 'object' && comm !== null)
       ? comm
       : (typeof comm === 'number' || typeof comm === 'string')

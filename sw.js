@@ -1,4 +1,4 @@
-const CACHE_NAME = 'brokerai-v221';
+const CACHE_NAME = 'brokerai-v222';
 const ASSETS = [
   './',
   './index.html',
