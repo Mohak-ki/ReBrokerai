@@ -56,11 +56,14 @@
       if (typeof window === 'undefined' || typeof document === 'undefined') return null;
       if (!window.Clerk) {
         await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Clerk script load timed out. Check network connection.')), 8000);
+          const done = () => { clearTimeout(timer); resolve(); };
+          const fail = (m) => { clearTimeout(timer); reject(new Error(m)); };
           const existing = document.querySelector('script[data-rebroker-clerk="true"]');
           if (existing) {
-            if (window.Clerk) return resolve();
-            existing.addEventListener('load', () => resolve(), { once: true });
-            existing.addEventListener('error', () => reject(new Error('Failed to load Clerk script.')), { once: true });
+            if (window.Clerk) return done();
+            existing.addEventListener('load', done, { once: true });
+            existing.addEventListener('error', () => fail('Failed to load Clerk script.'), { once: true });
             return;
           }
           const s = document.createElement('script');
@@ -71,8 +74,8 @@
           s.src = cfg.frontendApi
             ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@5/dist/clerk.browser.js`
             : 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@5/dist/clerk.browser.js';
-          s.onload = () => resolve();
-          s.onerror = () => reject(new Error('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.'));
+          s.onload = done;
+          s.onerror = () => { try { s.remove(); } catch {} fail('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.'); };
           document.head.appendChild(s);
         });
       }
@@ -109,7 +112,10 @@
     if (refreshTokenInFlight) return refreshTokenInFlight;
     refreshTokenInFlight = (async () => {
       try {
-        if (getClerkConfig().configured) {
+        const authProv = (() => { try { return localStorage.getItem('brokerai.authProvider') || ''; } catch { return ''; } })();
+        const refreshToken = (typeof state !== 'undefined' && state?.refreshToken)
+          || (() => { try { return localStorage.getItem('brokerai.refreshToken') || ''; } catch { return ''; } })();
+        if (getClerkConfig().configured && (authProv === 'clerk' || !refreshToken)) {
           const clerkTok = await getClerkSessionJwt(true);
           if (clerkTok) {
             if (typeof state !== 'undefined' && state) state.token = clerkTok;
@@ -118,8 +124,6 @@
           }
           return null;
         }
-        const refreshToken = (typeof state !== 'undefined' && state?.refreshToken)
-          || (() => { try { return localStorage.getItem('brokerai.refreshToken') || ''; } catch { return ''; } })();
         if (!refreshToken) return null;
         const refreshed = await supabaseRequest('/auth/v1/token?grant_type=refresh_token', {
           method: 'POST',
@@ -379,6 +383,9 @@
       throw new Error(firstErr?.longMessage || firstErr?.message || err?.message || 'Invalid or expired verification code.');
     }
     if (!attemptRes || attemptRes.status !== 'complete' || !attemptRes.createdSessionId) {
+      if (Array.isArray(attemptRes?.missingFields) && attemptRes.missingFields.includes('password')) {
+        throw new Error('Password is still required in Clerk. Turn OFF "Sign-up with password" under Clerk -> User & Authentication -> Password.');
+      }
       throw new Error('Verification incomplete. Please request a fresh code or check Clerk passwordless settings.');
     }
     await clerk.setActive({ session: attemptRes.createdSessionId });
@@ -21027,9 +21034,6 @@ Best regards,
       runNormalBoot();
     })();
   } else {
-    if (getClerkConfig().configured) {
-      ensureClerkLoaded().catch(() => {});
-    }
     runNormalBoot();
   }
 })();

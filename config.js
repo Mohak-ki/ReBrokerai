@@ -7,8 +7,8 @@ window.__BROKERAI_CONFIG__ = {
   supabaseUrl: 'https://rkbqhsdrukewjjitbtka.supabase.co',
   supabaseAnonKey: 'sb_publishable_S4QtqzceEEGXfeAvbbnfzQ_rY2gaKcI',
   // Clerk Email OTP Auth (when clerkPublishableKey is set, OTP & sessions run through Clerk; leave empty to use Supabase Auth)
-  clerkPublishableKey: '',
-  clerkFrontendApi: '',
+  clerkPublishableKey: 'pk_test_c3RpbGwtbW9jY2FzaW4tNTA4MC5jbGVyay5hY2NvdW50cy5kZXYk',
+  clerkFrontendApi: 'still-moccasin-5080.clerk.accounts.dev',
   clerkJwtTemplate: '',
   adminWhatsApp: '917506215806'
 };
