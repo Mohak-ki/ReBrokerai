@@ -4582,6 +4582,10 @@ aside.drawer {
 }
 
 /* --- PERFECT MINIMAL A4 PRINT & PDF EXPORT STYLING --- */
+#brokerai-print-root {
+  display: none;
+}
+
 @media print {
   @page {
     size: A4 portrait;
@@ -4602,14 +4606,51 @@ aside.drawer {
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif !important;
   }
 
-  .sidebar,
-  .topbar,
-  .mobile-bottom-nav,
-  .client-mode-banner,
-  .page-head,
-  .filters,
-  .cards,
-  .view-switcher,
+  body.has-print-document > *:not(#brokerai-print-root) {
+    display: none !important;
+  }
+
+  body.has-print-document,
+  html:has(body.has-print-document) {
+    background: #ffffff !important;
+  }
+
+  body.has-print-document > #brokerai-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body.has-print-document .print-doc-shell {
+    width: 100% !important;
+    max-width: 760px !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body.has-print-document .print-doc-shell > .legal-agreement-paper,
+  body.has-print-document .print-doc-shell > .tax-invoice-sheet {
+    margin-top: 0 !important;
+  }
+
+  body:not(.has-print-document):has(.modal-backdrop, .drawer-backdrop) #app {
+    display: none !important;
+  }
+
+  body:not(.has-print-document) .sidebar,
+  body:not(.has-print-document) .topbar,
+  body:not(.has-print-document) .mobile-bottom-nav,
+  body:not(.has-print-document) .client-mode-banner,
+  body:not(.has-print-document) .page-head,
+  body:not(.has-print-document) .filters,
+  body:not(.has-print-document) .cards,
+  body:not(.has-print-document) .view-switcher,
   .drawer-close-btn,
   .close,
   button,
@@ -4650,16 +4691,17 @@ aside.drawer {
   .brochure-sheet,
   .tax-invoice-sheet {
     box-shadow: none !important;
-    page-break-inside: avoid !important;
-    break-inside: avoid !important;
     border: 1px solid #cbd5e1 !important;
     margin: 0 auto !important;
     padding: 20px !important;
   }
 
+  .print-keep-together,
   .signature-blocks-grid,
   .signature-box,
-  .cost-breakdown-table {
+  .cost-breakdown-table,
+  .legal-clause,
+  .cost-breakdown-table tr {
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }

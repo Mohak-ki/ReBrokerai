@@ -5144,7 +5144,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v224 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v225 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -7935,93 +7935,83 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
 
   // --- ISOLATED HIGH-DPI A4 PRINTABLE PDF ENGINE ---
   function printDocument(title, htmlContent) {
-    const s = state.agencySettings || defaultAgencySettings;
-    const printWindow = window.open('', '_blank', 'width=900,height=950');
-    if (!printWindow) {
-      if (typeof window !== 'undefined' && window.print) {
+    const s = state.agencySettings || defaultAgencySettings || {};
+    const safeTitle = String(title || 'ReBrokerAI Document').trim();
+    const fullDocTitle = `${safeTitle} — ${s.agencyName || 'ReBrokerAI'}`;
+
+    let printRoot = document.getElementById('brokerai-print-root');
+    if (!printRoot) {
+      printRoot = document.createElement('div');
+      printRoot.id = 'brokerai-print-root';
+      printRoot.className = 'brokerai-print-root';
+      document.body.appendChild(printRoot);
+    }
+
+    printRoot.innerHTML = `
+      <div class="print-doc-shell">
+        ${htmlContent || ''}
+      </div>
+    `;
+
+    const prevTitle = document.title;
+    let cleanedUp = false;
+    let cleanupTimer = null;
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      if (cleanupTimer) clearTimeout(cleanupTimer);
+      document.body.classList.remove('has-print-document');
+      document.title = prevTitle;
+      if (printRoot) printRoot.innerHTML = '';
+    };
+
+    document.body.classList.add('has-print-document');
+    document.title = fullDocTitle;
+
+    const triggerNativePrint = () => {
+      if (typeof window === 'undefined' || typeof window.print !== 'function') {
+        cleanup();
+        return;
+      }
+      window.addEventListener('afterprint', cleanup, { once: true });
+      cleanupTimer = setTimeout(cleanup, 60000);
+      try {
         window.print();
+      } catch (err) {
+        cleanup();
+        if (typeof showToast === 'function') {
+          showToast('Unable to open browser print dialog: ' + (err?.message || err), 'error');
+        }
+      }
+    };
+
+    const imgs = Array.from(printRoot.querySelectorAll('img')).filter(img => !img.complete);
+    if (!imgs.length) {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => setTimeout(triggerNativePrint, 60));
+      } else {
+        setTimeout(triggerNativePrint, 60);
       }
       return;
     }
 
-    printWindow.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>${title} — ${s.agencyName || 'BrokerAI'}</title>
-          <link rel="preconnect" href="https://fonts.googleapis.com">
-          <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-          <style>
-            @page {
-              size: A4 portrait;
-              margin: 12mm 10mm;
-            }
-            * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-            body {
-              font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-              color: #0f172a;
-              background: #ffffff;
-              margin: 0;
-              padding: 20px;
-              font-size: 13px;
-              line-height: 1.5;
-            }
-            .tnum { font-variant-numeric: tabular-nums; font-family: 'JetBrains Mono', monospace; }
-            .no-print-bar {
-              background: #f8fafc;
-              border: 1px solid #cbd5e1;
-              border-radius: 10px;
-              padding: 12px 16px;
-              margin-bottom: 20px;
-              display: flex;
-              justify-content: space-between;
-              align-items: center;
-            }
-            .print-action-btn {
-              background: #2563eb;
-              color: #ffffff;
-              border: none;
-              padding: 8px 18px;
-              border-radius: 8px;
-              font-weight: 700;
-              font-size: 13px;
-              cursor: pointer;
-            }
-            .close-action-btn {
-              background: #e2e8f0;
-              color: #334155;
-              border: none;
-              padding: 8px 14px;
-              border-radius: 8px;
-              font-weight: 600;
-              font-size: 13px;
-              cursor: pointer;
-            }
-            @media print {
-              body { padding: 0; }
-              .no-print-bar { display: none !important; }
-            }
-          </style>
-        </head>
-        <body>
-          <div class="no-print-bar">
-            <div>
-              <strong style="color:#0f172a;font-size:14px;">🖨️ Document Ready for Print / PDF Export</strong>
-              <div style="color:#64748b;font-size:12px;">Standard MahaRERA Institutional Format (A4 High-DPI).</div>
-            </div>
-            <div style="display:flex;gap:8px;">
-              <button class="print-action-btn" onclick="window.print()">🖨️ Print / Save as PDF</button>
-              <button class="close-action-btn" onclick="window.close()">Close</button>
-            </div>
-          </div>
-
-          ${htmlContent}
-
-        </body>
-      </html>
-    `);
-    printWindow.document.close();
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      setTimeout(triggerNativePrint, 60);
+    };
+    let remaining = imgs.length;
+    const onImgDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) done();
+    };
+    imgs.forEach(img => {
+      img.addEventListener('load', onImgDone, { once: true });
+      img.addEventListener('error', onImgDone, { once: true });
+    });
+    setTimeout(done, 800);
   }
 
   function propertyBrochurePdfModal(prop) {
@@ -13154,7 +13144,75 @@ Best regards,
     modal.onclick = (e) => e.stopPropagation();
     if (modal.querySelector('#close-cost-modal')) modal.querySelector('#close-cost-modal').onclick = close;
     if (modal.querySelector('#close-cost-btn')) modal.querySelector('#close-cost-btn').onclick = close;
-    if (modal.querySelector('#print-cost-btn')) modal.querySelector('#print-cost-btn').onclick = () => window.print();
+    if (modal.querySelector('#print-cost-btn')) modal.querySelector('#print-cost-btn').onclick = () => {
+      const s = state.agencySettings || defaultAgencySettings || {};
+      const baseVal = modal.querySelector('#row-base-price')?.textContent || '—';
+      const stampDesc = modal.querySelector('#row-stamp-desc')?.textContent || 'Stamp Duty';
+      const stampVal = modal.querySelector('#row-stamp-val')?.textContent || '₹0';
+      const regVal = modal.querySelector('#row-reg-val')?.textContent || '₹0';
+      const gstVisible = modal.querySelector('#row-gst-container')?.style?.display !== 'none';
+      const gstDesc = modal.querySelector('#row-gst-desc')?.textContent || 'GST';
+      const gstVal = modal.querySelector('#row-gst-val')?.textContent || '₹0';
+      const socVal = modal.querySelector('#row-society-val')?.textContent || '₹0';
+      const legalVal = modal.querySelector('#row-legal-val')?.textContent || '₹25,000';
+      const grandTotal = modal.querySelector('#row-grand-total')?.textContent || '—';
+      const emiVal = modal.querySelector('#calc-monthly-emi')?.textContent || '—';
+      const loanSub = modal.querySelector('#calc-loan-amount-sub')?.textContent || '';
+      const downVal = modal.querySelector('#calc-downpayment-val')?.textContent || '';
+
+      const html = `
+        <div class="legal-agreement-paper" style="background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:24px 28px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;">
+            <div>
+              <div style="font-size:18px;font-weight:900;color:#0f172a;">${esc(s.agencyName || 'ReBrokerAI Realty')}</div>
+              <div style="font-size:11.5px;color:#475569;">MahaRERA: <strong>${esc(s.reraNumber || 'A51700012345')}</strong> · ${esc(s.officeAddress || 'Thane West')}</div>
+            </div>
+            <div style="text-align:right;font-size:11.5px;color:#475569;">
+              <div><strong>PROPERTY ACQUISITION COST SHEET</strong></div>
+              <div>Date: <strong>${esc(toLocalDateInputValue())}</strong></div>
+            </div>
+          </div>
+
+          <h2 class="legal-title" style="color:#1e3a8a;">ALL-INCLUSIVE IN-HAND COST &amp; EMI ESTIMATE</h2>
+
+          <table class="cost-breakdown-table" style="width:100%;border-collapse:collapse;margin:14px 0;border:1px solid #cbd5e1;font-size:12.5px;">
+            <thead>
+              <tr style="background:#f8fafc;">
+                <th style="text-align:left;padding:10px;border-bottom:1px solid #cbd5e1;">Cost Component</th>
+                <th style="text-align:left;padding:10px;border-bottom:1px solid #cbd5e1;">Rate / Statutory Basis</th>
+                <th style="text-align:right;padding:10px;border-bottom:1px solid #cbd5e1;">Amount (₹)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>1. Base Agreement Value</strong></td><td>Agreed purchase consideration</td><td class="val" style="text-align:right;">${esc(baseVal)}</td></tr>
+              <tr><td><strong>2. Maharashtra Stamp Duty</strong></td><td>${esc(stampDesc)}</td><td class="val" style="text-align:right;">${esc(stampVal)}</td></tr>
+              <tr><td><strong>3. Govt Registration Charges</strong></td><td>Sub-Registrar Statutory Fee</td><td class="val" style="text-align:right;">${esc(regVal)}</td></tr>
+              ${gstVisible ? `<tr><td><strong>4. Goods &amp; Services Tax (GST)</strong></td><td>${esc(gstDesc)}</td><td class="val" style="text-align:right;">${esc(gstVal)}</td></tr>` : ''}
+              <tr><td><strong>${gstVisible ? '5' : '4'}. Society Transfer &amp; Sinking Deposit</strong></td><td>Estimated society corpus fund &amp; NOC</td><td class="val" style="text-align:right;">${esc(socVal)}</td></tr>
+              <tr><td><strong>${gstVisible ? '6' : '5'}. Legal Verification &amp; Title Search</strong></td><td>Advocate title clearance &amp; registration</td><td class="val" style="text-align:right;">${esc(legalVal)}</td></tr>
+              <tr class="total-row" style="background:#eff6ff;font-weight:800;">
+                <td colspan="2"><strong>TOTAL ALL-INCLUSIVE IN-HAND COST</strong></td>
+                <td class="val" style="text-align:right;color:#1e3a8a;font-size:14px;">${esc(grandTotal)}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="print-keep-together" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin-top:16px;display:flex;justify-content:space-between;align-items:center;">
+            <div>
+              <div style="font-size:11px;font-weight:800;color:#475569;text-transform:uppercase;">Estimated Monthly Home Loan EMI</div>
+              <div style="font-size:18px;font-weight:900;color:#0f172a;">${esc(emiVal)}</div>
+              <div style="font-size:11.5px;color:#64748b;">${esc(loanSub)}</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:11px;font-weight:700;color:#475569;">Own Funds / Down Payment</div>
+              <div style="font-size:13.5px;font-weight:800;color:#047857;">${esc(downVal)}</div>
+            </div>
+          </div>
+          <div style="margin-top:14px;font-size:11px;color:#64748b;">Prepared by ${esc(s.agencyName || 'ReBrokerAI')} (${esc(s.contactPhone || '')}) · Estimates adhere to IGR Maharashtra norms.</div>
+        </div>
+      `;
+      printDocument('All_Inclusive_Property_Cost_Sheet', html);
+    };
 
     // Elements
     const basePriceInput = modal.querySelector('#calc-base-price');
@@ -14765,7 +14823,59 @@ Password: *${pass}*
       };
 
       if (modal.querySelector('#stamp-print-btn')) modal.querySelector('#stamp-print-btn').onclick = () => {
-        window.print();
+        const propTitle = selectedProp ? selectedProp.title : 'Custom Property Valuation';
+        const buyerLabel = isFemale ? 'Female Sole Owner (5% Stamp Duty)' : 'Male / Joint Owner (6% Stamp Duty)';
+        const statusLabel = isUnderConstruction ? 'Under Construction (5% GST)' : 'Ready with OC (0% GST)';
+        const tdsInfo = isProCloserUser() ? computeProTds194IAInfo(customPrice) : null;
+        const html = `
+          <div class="legal-agreement-paper" style="background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:24px 28px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;">
+              <div>
+                <div style="font-size:18px;font-weight:900;color:#0f172a;">${esc(s.agencyName || 'ReBrokerAI Realty')}</div>
+                <div style="font-size:11.5px;color:#475569;">MahaRERA: <strong>${esc(s.reraNumber || 'A51700012345')}</strong> · ${esc(s.officeAddress || 'Thane West')}</div>
+              </div>
+              <div style="text-align:right;font-size:11.5px;color:#475569;">
+                <div><strong>STAMP DUTY &amp; COST SHEET</strong></div>
+                <div>Date: <strong>${esc(toLocalDateInputValue())}</strong></div>
+              </div>
+            </div>
+
+            <h2 class="legal-title" style="color:#1e3a8a;">MAHARASHTRA STAMP DUTY &amp; ON-ROAD COST ESTIMATE</h2>
+
+            <div style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;margin-bottom:14px;font-size:12.5px;">
+              <div><strong>Property / Deal:</strong> ${esc(propTitle)}</div>
+              <div style="margin-top:4px;"><strong>Buyer Profile:</strong> ${buyerLabel} · <strong>Construction:</strong> ${statusLabel}</div>
+            </div>
+
+            <table class="cost-breakdown-table" style="width:100%;border-collapse:collapse;margin:14px 0;border:1px solid #cbd5e1;font-size:12.5px;">
+              <tbody>
+                <tr><td><strong>Agreement / Consideration Value</strong></td><td class="val">₹${customPrice.toLocaleString('en-IN')}</td></tr>
+                <tr><td><strong>Maharashtra Stamp Duty (${stampRate * 100}%)</strong></td><td class="val">₹${stampDuty.toLocaleString('en-IN')} ${isFemale ? '(1% Female Rebate)' : ''}</td></tr>
+                <tr><td><strong>Govt Registration Charges (Capped)</strong></td><td class="val">₹${regFee.toLocaleString('en-IN')}</td></tr>
+                <tr><td><strong>GST Liability (${gstRate * 100}%)</strong></td><td class="val">${gstAmt > 0 ? `₹${gstAmt.toLocaleString('en-IN')}` : '₹0 (OC Received)'}</td></tr>
+                <tr><td><strong>Society Transfer &amp; Legal Doc Buffer</strong></td><td class="val">₹${legalBuffer.toLocaleString('en-IN')}</td></tr>
+                <tr class="total-row" style="background:#eff6ff;font-weight:800;">
+                  <td><strong>TOTAL ESTIMATED ON-ROAD PRICE</strong></td>
+                  <td class="val" style="color:#1e3a8a;font-size:14px;">₹${totalOnRoad.toLocaleString('en-IN')}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            ${tdsInfo && tdsInfo.applicable ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:12px;color:#92400e;"><strong>Section 194-IA TDS Notice (≥ ₹50L):</strong> 1% TDS payable by buyer = <strong>₹${tdsInfo.tdsAmount.toLocaleString('en-IN')}</strong> (Net payable to seller: ₹${tdsInfo.netPayableToSeller.toLocaleString('en-IN')}).</div>` : ''}
+
+            <div class="print-keep-together" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;">
+              <div>
+                <div style="font-size:11px;font-weight:800;color:#475569;">INDICATIVE BANK LOAN EMI (@ ${interestRate}% for ${tenureYrs} Yrs)</div>
+                <div style="font-size:16px;font-weight:900;color:#0f172a;">₹${emi.toLocaleString('en-IN')} / month</div>
+              </div>
+              <div style="text-align:right;font-size:12px;color:#475569;">
+                Downpayment (${downpaymentPct}%): <strong>₹${downpayment.toLocaleString('en-IN')}</strong><br/>
+                Loan Amount: <strong>₹${loanAmt.toLocaleString('en-IN')}</strong>
+              </div>
+            </div>
+          </div>
+        `;
+        printDocument(`Stamp_Duty_Estimate_${propTitle}`, html);
       };
     };
 
@@ -15246,6 +15356,7 @@ Password: *${pass}*
 
       const start = (e) => {
         drawing = true;
+        canvas.dataset.signed = '1';
         if (hint) hint.style.display = 'none';
         const p = getPos(e);
         ctx.beginPath();
@@ -15274,6 +15385,7 @@ Password: *${pass}*
         clearBtn.onclick = (e) => {
           e.preventDefault();
           ctx.clearRect(0, 0, canvas.width, canvas.height);
+          canvas.dataset.signed = '0';
           if (hint) hint.style.display = 'block';
           if (fileInput) fileInput.value = '';
         };
@@ -15283,6 +15395,7 @@ Password: *${pass}*
         adoptBtn.onclick = (e) => {
           e.preventDefault();
           ctx.clearRect(0, 0, canvas.width, canvas.height);
+          canvas.dataset.signed = '1';
           if (hint) hint.style.display = 'none';
           if (fileInput) fileInput.value = '';
           
@@ -15325,6 +15438,7 @@ Password: *${pass}*
             const img = new Image();
             img.onload = () => {
               ctx.clearRect(0, 0, canvas.width, canvas.height);
+              canvas.dataset.signed = '1';
               if (hint) hint.style.display = 'none';
 
               // Fit image proportionally within canvas bounds with padding
@@ -15359,7 +15473,129 @@ Password: *${pass}*
     setupSignaturePad('canvas-licensee', 'hint-licensee', 'clear-sig-licensee', 'adopt-sig-licensee', 'upload-sig-licensee', 'file-sig-licensee', 'agree-licensee-name');
     setupSignaturePad('canvas-broker', 'hint-broker', 'clear-sig-broker', 'adopt-sig-broker', 'upload-sig-broker', 'file-sig-broker', null);
 
-    if (drawer.querySelector('#agree-print-btn')) drawer.querySelector('#agree-print-btn').onclick = () => window.print();
+    const getCanvasSignatureImgHtml = (canvasId) => {
+      const c = drawer.querySelector('#' + canvasId);
+      if (!c) return '';
+      const hasMark = c.dataset.signed === '1';
+      if (!hasMark) return '';
+      try {
+        const dataUrl = c.toDataURL('image/png');
+        return `<img src="${dataUrl}" alt="Signature" style="max-width:100%;max-height:68px;object-fit:contain;display:block;margin:0 auto;" />`;
+      } catch (_) {
+        return '';
+      }
+    };
+
+    const buildRentalAgreementPrintHtml = () => {
+      const cat = drawer.querySelector('#agree-prop-category')?.value || 'RESIDENTIAL';
+      const isComm = cat === 'COMMERCIAL';
+      const licName = drawer.querySelector('#agree-licensor-name')?.value?.trim() || 'Licensor / Owner';
+      const licPan = drawer.querySelector('#agree-licensor-pan')?.value?.trim() || '—';
+      const licseName = drawer.querySelector('#agree-licensee-name')?.value?.trim() || 'Licensee / Tenant';
+      const licsePan = drawer.querySelector('#agree-licensee-pan')?.value?.trim() || '—';
+      const addr = drawer.querySelector('#agree-address')?.value?.trim() || 'Licensed Premises';
+      const rentVal = Number(drawer.querySelector('#agree-rent')?.value || 0);
+      const depVal = Number(drawer.querySelector('#agree-deposit')?.value || 0);
+      const duration = drawer.querySelector('#agree-duration')?.value?.trim() || '11';
+      const start = drawer.querySelector('#agree-start')?.value || agreementDate;
+      const end = drawer.querySelector('#agree-end')?.value || '';
+      const refNum = `${isComm ? 'CLL' : 'RLL'}-${Date.now().toString().slice(-6)}`;
+
+      const specificRows = isComm ? `
+        <tr><td><strong>Commercial Sub-Type / Usage</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-type')?.value || 'Corporate Office')}</td></tr>
+        <tr><td><strong>Super Built-Up / Chargeable Area</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-area')?.value || '1,250 sq.ft')}</td></tr>
+        <tr><td><strong>Fit-Out / Rent-Free Period</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-fitout')?.value || '0 Days')}</td></tr>
+        <tr><td><strong>Mandatory Lock-In Period</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-lockin')?.value || '12 Months')}</td></tr>
+        <tr><td><strong>Annual Escalation</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-escalation')?.value || '5% per annum')}</td></tr>
+        <tr><td><strong>CAM / Maintenance Terms</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-cam')?.value || 'Included')}</td></tr>
+        <tr><td><strong>Power &amp; DG Backup</strong></td><td class="val">${esc(drawer.querySelector('#agree-comm-power')?.value || 'Standard')}</td></tr>
+        <tr><td><strong>Party GSTINs</strong></td><td class="val">Licensor: ${esc(drawer.querySelector('#agree-comm-licensor-gst')?.value || 'N/A')} · Licensee: ${esc(drawer.querySelector('#agree-comm-licensee-gst')?.value || 'N/A')}</td></tr>
+      ` : `
+        <tr><td><strong>Unit Configuration &amp; Carpet Area</strong></td><td class="val">${esc(drawer.querySelector('#agree-resi-bhk')?.value || '2 BHK Apartment')} · ${esc(drawer.querySelector('#agree-resi-area')?.value || '785')} sq.ft RERA Carpet</td></tr>
+        <tr><td><strong>Furnishing &amp; Fixtures</strong></td><td class="val">${esc(drawer.querySelector('#agree-resi-furnish')?.value || 'Semi-Furnished')}</td></tr>
+        <tr><td><strong>Dedicated Parking Slot</strong></td><td class="val">${esc(drawer.querySelector('#agree-resi-parking')?.value || '1 Covered Car Park')}</td></tr>
+        <tr><td><strong>Society Maintenance Charges</strong></td><td class="val">${esc(drawer.querySelector('#agree-resi-maint')?.value || 'Included in Monthly License Fee')}</td></tr>
+      `;
+
+      const sigLicensorImg = getCanvasSignatureImgHtml('canvas-licensor');
+      const sigLicenseeImg = getCanvasSignatureImgHtml('canvas-licensee');
+      const sigBrokerImg = getCanvasSignatureImgHtml('canvas-broker');
+
+      const renderSigBox = (roleTitle, partyName, subLine, imgHtml) => `
+        <div class="signature-box" style="background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px;padding:10px;">
+          <div style="font-size:11px;font-weight:800;color:#1e40af;margin-bottom:6px;text-transform:uppercase;">${roleTitle}</div>
+          <div style="width:100%;height:72px;background:#ffffff;border:1px solid #cbd5e1;border-radius:6px;display:flex;align-items:center;justify-content:center;padding:4px;">
+            ${imgHtml || '<span style="font-size:11px;color:#94a3b8;font-style:italic;">Signature</span>'}
+          </div>
+          <div style="margin-top:8px;font-size:12px;font-weight:800;color:#0f172a;">${esc(partyName)}</div>
+          <div style="font-size:10.5px;color:#64748b;">${subLine}</div>
+        </div>
+      `;
+
+      return `
+        <div class="legal-agreement-paper" style="background:#fff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:24px 28px;">
+          <div class="stamp-header-sim">
+            MAHARASHTRA MODEL LEAVE &amp; LICENSE AGREEMENT · ${isComm ? 'COMMERCIAL PREMISES' : 'RESIDENTIAL PREMISES'}
+          </div>
+
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px;">
+            <div>
+              <div style="font-size:18px;font-weight:900;color:#0f172a;">${esc(s.agencyName || 'ReBrokerAI Realty')}</div>
+              <div style="font-size:11.5px;color:#475569;">MahaRERA Reg: <strong>${esc(s.reraNumber || 'A51700012345')}</strong> · ${esc(s.officeAddress || 'Thane West')}</div>
+            </div>
+            <div style="text-align:right;font-size:11.5px;color:#475569;">
+              <div>Draft Ref: <strong>${refNum}</strong></div>
+              <div>Execution Date: <strong>${esc(agreementDate)}</strong></div>
+            </div>
+          </div>
+
+          <h2 class="legal-title">${isComm ? 'COMMERCIAL LEASE &amp; LEAVE AND LICENSE AGREEMENT' : 'RESIDENTIAL LEAVE AND LICENSE AGREEMENT'}</h2>
+
+          <p class="legal-clause">
+            This Agreement is made and executed on <strong>${esc(agreementDate)}</strong> between:
+          </p>
+          <p class="legal-clause">
+            <strong>1. LICENSOR (Owner / Landlord):</strong> <strong>${esc(licName)}</strong> (PAN / Aadhaar: <strong>${esc(licPan)}</strong>), hereinafter referred to as the "LICENSOR" of the One Part; AND
+          </p>
+          <p class="legal-clause">
+            <strong>2. LICENSEE (Tenant / Occupant):</strong> <strong>${esc(licseName)}</strong> (PAN / Aadhaar: <strong>${esc(licsePan)}</strong>), hereinafter referred to as the "LICENSEE" of the Other Part.
+          </p>
+          <p class="legal-clause">
+            Whereas the Licensor is seized and possessed of the Licensed Premises situated at <strong>${esc(addr)}</strong> and has agreed to grant a Leave and License to the Licensee for temporary ${isComm ? 'commercial / business' : 'residential'} occupation on the terms recorded in the Schedule below:
+          </p>
+
+          <table class="cost-breakdown-table" style="width:100%;border-collapse:collapse;margin:14px 0;border:1px solid #cbd5e1;font-size:12.5px;">
+            <tbody>
+              <tr><td><strong>Licensed Premises Address</strong></td><td class="val">${esc(addr)}</td></tr>
+              <tr><td><strong>License Tenure &amp; Period</strong></td><td class="val">${esc(duration)} Months (${esc(start)} to ${esc(end || 'End of Term')})</td></tr>
+              <tr><td><strong>Monthly License Fee (Rent)</strong></td><td class="val" style="color:#047857;font-weight:800;">₹${rentVal.toLocaleString('en-IN')} / month</td></tr>
+              <tr><td><strong>Interest-Free Security Deposit</strong></td><td class="val" style="color:#1d4ed8;font-weight:800;">₹${depVal.toLocaleString('en-IN')} (Refundable on handover)</td></tr>
+              ${specificRows}
+            </tbody>
+          </table>
+
+          <div class="legal-clause">
+            <strong>STATUTORY COVENANTS &amp; CONDITIONS:</strong><br/>
+            1. <strong>License Fee &amp; Due Date:</strong> The Licensee shall pay the monthly license fee of <strong>₹${rentVal.toLocaleString('en-IN')}</strong> on or before the 5th day of each English calendar month.<br/>
+            2. <strong>Security Deposit Refund:</strong> The refundable security deposit of <strong>₹${depVal.toLocaleString('en-IN')}</strong> shall be refunded without interest by the Licensor upon peaceful handover of vacant keys, subject to deduction of unpaid utility bills or damages beyond normal wear and tear.<br/>
+            3. <strong>Permitted Use &amp; Notice Period:</strong> The premises shall be used strictly for ${isComm ? 'lawful commercial/office operations' : 'bonafide residential use'} and either party may terminate post lock-in (if any) by giving 1 (one) month prior written notice.<br/>
+            4. <strong>Statutory Governing Law:</strong> Executed pursuant to Section 24 of the Maharashtra Rent Control Act, 1999 / Model Tenancy norms. No tenancy or sub-letting rights are created hereunder.
+          </div>
+
+          <div class="signature-blocks-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:20px;">
+            ${renderSigBox('1. Licensor (Owner)', licName, `PAN: ${esc(licPan)}`, sigLicensorImg)}
+            ${renderSigBox('2. Licensee (Tenant)', licseName, `PAN: ${esc(licsePan)}`, sigLicenseeImg)}
+            ${renderSigBox('3. Witnessing Broker', s.agencyName || 'ReBrokerAI Realty', `MahaRERA: ${esc(s.reraNumber || 'A51700012345')}`, sigBrokerImg)}
+          </div>
+        </div>
+      `;
+    };
+
+    if (drawer.querySelector('#agree-print-btn')) drawer.querySelector('#agree-print-btn').onclick = () => {
+      const cat = drawer.querySelector('#agree-prop-category')?.value || 'RESIDENTIAL';
+      const licseName = drawer.querySelector('#agree-licensee-name')?.value?.trim() || 'Draft';
+      printDocument(`${cat === 'COMMERCIAL' ? 'Commercial_Lease' : 'Leave_and_License'}_Agreement_${licseName}`, buildRentalAgreementPrintHtml());
+    };
 
     if (drawer.querySelector('#agree-copy-text-btn')) drawer.querySelector('#agree-copy-text-btn').onclick = () => {
       const cat = drawer.querySelector('#agree-prop-category')?.value || 'RESIDENTIAL';
@@ -15628,7 +15864,7 @@ Password: *${pass}*
         </div>
 
         <div style="display:flex;gap:10px;margin-top:20px;">
-          <button class="button primary" onclick="window.print()" style="flex:1;background:#7c3aed;padding:12px;justify-content:center;">
+          <button class="button primary" id="allotment-print-btn" style="flex:1;background:#7c3aed;padding:12px;justify-content:center;">
             🖨️ Print / Save Allotment Letter
           </button>
           <button class="button secondary" id="allotment-save-vault" style="flex:1;padding:12px;justify-content:center;">
@@ -15642,6 +15878,10 @@ Password: *${pass}*
     const close = () => { backdrop.remove(); drawer.remove(); };
     backdrop.onclick = close;
     if (drawer.querySelector('.close')) drawer.querySelector('.close').onclick = close;
+    if (drawer.querySelector('#allotment-print-btn')) drawer.querySelector('#allotment-print-btn').onclick = () => {
+      const draftPaper = drawer.querySelector('#allotment-draft-container');
+      printDocument(`RERA_Allotment_Letter_${prop.title || 'Unit'}`, draftPaper ? draftPaper.outerHTML : drawer.innerHTML);
+    };
 
     if (drawer.querySelector('#allotment-save-vault')) drawer.querySelector('#allotment-save-vault').onclick = () => {
       if (!state.documents) state.documents = getStoredDocuments();
@@ -16103,8 +16343,9 @@ Password: *${pass}*
         <button class="close" id="close-receipt-modal-x" style="font-size:24px;border:none;background:transparent;cursor:pointer;color:#64748b;line-height:1;padding:4px 8px;">×</button>
       </div>
 
+      <div id="receipt-printable-body" style="background:#ffffff;color:#0f172a;">
       <!-- Letterhead Header -->
-      <div style="border-bottom:2px solid #0f172a;padding-bottom:16px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:gap:12px;">
+      <div style="border-bottom:2px solid #0f172a;padding-bottom:16px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px;">
         <div>
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
             <div style="width:32px;height:32px;border-radius:8px;background:#165dff;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;">${isComm ? '🏢' : '🏡'}</div>
@@ -16199,6 +16440,7 @@ Password: *${pass}*
           </div>
         </div>
       </div>
+      </div>
 
       <!-- Footer Action Buttons -->
       <div style="border-top:1px solid #e2e8f0;padding-top:20px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
@@ -16220,7 +16462,21 @@ Password: *${pass}*
 
     if (modal.querySelector('#close-receipt-modal-x')) modal.querySelector('#close-receipt-modal-x').onclick = close;
     if (modal.querySelector('#close-receipt-modal-btn')) modal.querySelector('#close-receipt-modal-btn').onclick = close;
-    if (modal.querySelector('#print-receipt-btn')) modal.querySelector('#print-receipt-btn').onclick = () => window.print();
+    if (modal.querySelector('#print-receipt-btn')) modal.querySelector('#print-receipt-btn').onclick = () => {
+      const printable = modal.querySelector('#receipt-printable-body');
+      const headerHtml = `
+        <div class="legal-agreement-paper" style="background:#ffffff;color:#0f172a;border:1px solid #cbd5e1;border-radius:12px;padding:24px 26px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+            <span style="background:${isComm ? '#f0fdf4' : '#ecfdf5'};color:${isComm ? '#166534' : '#047857'};border:1px solid ${isComm ? '#bbf7d0' : '#a7f3d0'};font-size:11px;font-weight:800;padding:4px 10px;border-radius:20px;text-transform:uppercase;">
+              ${isComm ? '🏢 Commercial Asset Instrument' : '🏡 Residential Unit Instrument'}
+            </span>
+            <span style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;">MahaRERA: ${esc(agentRera)}</span>
+          </div>
+          ${printable ? printable.innerHTML : modal.innerHTML}
+        </div>
+      `;
+      printDocument(`Token_Booking_Receipt_${receiptNum}`, headerHtml);
+    };
 
     const receiptSummaryText = `*🧾 OFFICIAL DIGITAL TOKEN BOOKING RECEIPT*
 *Receipt Ref #:* ${receiptNum}
@@ -17344,6 +17600,7 @@ Password: *${pass}*
     modal.style.cssText = 'max-width:680px;width:94vw;max-height:90vh;overflow-y:auto;background:#fff;padding:24px;border-radius:20px;box-shadow:0 25px 60px rgba(0,0,0,0.3);position:relative;box-sizing:border-box;';
     
     modal.innerHTML = `
+      <div id="letterhead-modal-printable" class="legal-agreement-paper" style="background:#fff;padding:20px;border:1px solid #cbd5e1;border-radius:12px;">
       <div style="border-bottom:3px solid #165dff;padding-bottom:18px;margin-bottom:20px;display:flex;justify-content:space-between;align-items:flex-start;">
         <div>
           <div class="brand auth-brand" style="margin-bottom:4px;justify-content:flex-start;">
@@ -17369,6 +17626,7 @@ Password: *${pass}*
         <p>This is a formal agency representation document issued under MahaRERA Registered Real Estate Brokerage License <strong>${esc(settings.reraNumber || 'A51700012345')}</strong>.</p>
         <p>All property listings, legal title verification, and escrow token management adhere to RERA compliance standards.</p>
       </div>
+      </div>
 
       <div style="border-top:1px solid var(--line);padding-top:16px;display:flex;justify-content:space-between;align-items:center;">
         <div style="font-size:11px;color:var(--muted);">Authorized Signatory · ${esc(settings.agencyName)}</div>
@@ -17383,7 +17641,10 @@ Password: *${pass}*
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
     modal.onclick = (e) => e.stopPropagation();
     if (modal.querySelector('#close-letterhead-modal')) modal.querySelector('#close-letterhead-modal').onclick = close;
-    if (modal.querySelector('#print-letterhead-btn')) modal.querySelector('#print-letterhead-btn').onclick = () => window.print();
+    if (modal.querySelector('#print-letterhead-btn')) modal.querySelector('#print-letterhead-btn').onclick = () => {
+      const printable = modal.querySelector('#letterhead-modal-printable');
+      printDocument(`MahaRERA_Mandate_${settings.agencyName || 'ReBrokerAI'}`, printable ? printable.outerHTML : modal.innerHTML);
+    };
   }
 
   function sendTestWhatsAppPitch(s) {
@@ -18375,6 +18636,7 @@ Immediate possession. Call broker: 9833445566`
     const grandTotal = subtotal + cgst + sgst;
 
     modal.innerHTML = `
+      <div id="invoice-printable-body" class="tax-invoice-sheet" style="background:#fff;color:#0f172a;">
       <div style="text-align:center;border-bottom:2px solid var(--line);padding-bottom:14px;margin-bottom:16px;">
         <div class="brand auth-brand" style="margin-bottom:6px;"><span class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2"><path d="M4 20V10l8-6 8 6v10"/><path d="M9 20v-6h6v6"/></svg></span><span>BrokerAI Realty Services</span></div>
         <h2 style="margin:2px 0;font-size:20px;">TAX INVOICE / BROKERAGE BILL</h2>
@@ -18442,6 +18704,7 @@ Immediate possession. Call broker: 9833445566`
           <div>UPI ID: <strong>brokerai@hdfcbank</strong></div>
         </div>
       </div>
+      </div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;">
         <div style="font-size:11px;color:var(--muted);">This is a digitally generated tax invoice authorized by BrokerAI.</div>
@@ -18456,7 +18719,10 @@ Immediate possession. Call broker: 9833445566`
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
     modal.onclick = (e) => e.stopPropagation();
     if (modal.querySelector('#close-invoice-modal')) modal.querySelector('#close-invoice-modal').onclick = close;
-    if (modal.querySelector('#print-invoice-btn')) modal.querySelector('#print-invoice-btn').onclick = () => window.print();
+    if (modal.querySelector('#print-invoice-btn')) modal.querySelector('#print-invoice-btn').onclick = () => {
+      const printable = modal.querySelector('#invoice-printable-body');
+      printDocument(`Tax_Invoice_${comm.invoiceNumber || 'INV'}`, printable ? printable.outerHTML : modal.innerHTML);
+    };
   }
 
   function copyCommissionWhatsApp(comm) {
@@ -19671,7 +19937,10 @@ Best regards,
     mountView(html, '🖨️ MahaRERA Letterhead & Brand', 'letterhead');
 
     const printBtn = document.getElementById('print-letterhead-btn');
-    if (printBtn) printBtn.onclick = () => window.print();
+    if (printBtn) printBtn.onclick = () => {
+      const lh = document.getElementById('printable-letterhead-container');
+      printDocument(`MahaRERA_Letterhead_${s.agencyName || 'ReBrokerAI'}`, lh ? lh.outerHTML : '');
+    };
 
     const editBtn = document.getElementById('edit-brand-settings-btn');
     if (editBtn) {
