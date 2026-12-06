@@ -1,11 +1,11 @@
-const CACHE_NAME = 'brokerai-v222';
+const CACHE_NAME = 'brokerai-v223';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=221',
+  './config.js?v=223',
   './manifest.json',
-  './assets/styles.css?v=221',
-  './assets/app.js?v=221',
+  './assets/styles.css?v=223',
+  './assets/app.js?v=223',
   './assets/icon-192.svg',
   './assets/thane-residences.jpg'
 ];

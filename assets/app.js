@@ -44,7 +44,76 @@
 
   let clerkInstance = null;
   let clerkLoadPromise = null;
-  let clerkOngoingFlow = null; // { mode: 'signIn' | 'signUp', obj, email }
+  let clerkOngoingFlow = null; // { mode: 'signIn' | 'signUp' | 'secondFactor', obj, email }
+  const clerkOtpCooldownByEmail = {};
+
+  function getClerkOtpCooldownRemainingSec(email) {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key) return 0;
+    let until = Number(clerkOtpCooldownByEmail[key] || 0);
+    try {
+      const raw = localStorage.getItem('brokerai.clerkOtpCooldowns');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Number(parsed[key]) > until) until = Number(parsed[key]);
+      }
+    } catch {}
+    const remMs = until - Date.now();
+    return remMs > 0 ? Math.ceil(remMs / 1000) : 0;
+  }
+
+  function setClerkOtpCooldown(email, seconds) {
+    const key = String(email || '').trim().toLowerCase();
+    const secs = Math.max(0, Number(seconds) || 0);
+    if (!key) return;
+    const until = secs > 0 ? Date.now() + secs * 1000 : 0;
+    if (until > 0) clerkOtpCooldownByEmail[key] = until;
+    else delete clerkOtpCooldownByEmail[key];
+    try {
+      const raw = localStorage.getItem('brokerai.clerkOtpCooldowns');
+      const parsed = raw ? JSON.parse(raw) : {};
+      const next = (parsed && typeof parsed === 'object') ? parsed : {};
+      if (until > 0) next[key] = until;
+      else delete next[key];
+      localStorage.setItem('brokerai.clerkOtpCooldowns', JSON.stringify(next));
+    } catch {}
+  }
+
+  function loadClerkScriptWithFallback({ attrName, primarySrc, fallbackSrc, isReady, timeoutMs = 8000 }) {
+    if (isReady()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Clerk script load timed out. Check network connection.')), timeoutMs);
+      const done = () => { clearTimeout(timer); resolve(); };
+      const fail = (m) => { clearTimeout(timer); reject(new Error(m)); };
+      const existing = document.querySelector(`script[${attrName}="true"]`);
+      if (existing) {
+        if (isReady()) return done();
+        existing.addEventListener('load', done, { once: true });
+        existing.addEventListener('error', () => fail('Failed to load Clerk script.'), { once: true });
+        return;
+      }
+      const inject = (src, canFallback) => {
+        const s = document.createElement('script');
+        s.async = true;
+        s.crossOrigin = 'anonymous';
+        s.setAttribute(attrName, 'true');
+        const cfg = getClerkConfig();
+        if (cfg.publishableKey) s.setAttribute('data-clerk-publishable-key', cfg.publishableKey);
+        s.src = src;
+        s.onload = done;
+        s.onerror = () => {
+          try { s.remove(); } catch {}
+          if (canFallback && fallbackSrc && fallbackSrc !== src) {
+            inject(fallbackSrc, false);
+          } else {
+            fail('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.');
+          }
+        };
+        (document.head || document.body).appendChild(s);
+      };
+      inject(primarySrc || fallbackSrc, Boolean(primarySrc && fallbackSrc && primarySrc !== fallbackSrc));
+    });
+  }
 
   async function ensureClerkLoaded() {
     const cfg = getClerkConfig();
@@ -54,35 +123,34 @@
 
     clerkLoadPromise = (async () => {
       if (typeof window === 'undefined' || typeof document === 'undefined') return null;
-      if (!window.Clerk) {
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Clerk script load timed out. Check network connection.')), 8000);
-          const done = () => { clearTimeout(timer); resolve(); };
-          const fail = (m) => { clearTimeout(timer); reject(new Error(m)); };
-          const existing = document.querySelector('script[data-rebroker-clerk="true"]');
-          if (existing) {
-            if (window.Clerk) return done();
-            existing.addEventListener('load', done, { once: true });
-            existing.addEventListener('error', () => fail('Failed to load Clerk script.'), { once: true });
-            return;
-          }
-          const s = document.createElement('script');
-          s.async = true;
-          s.crossOrigin = 'anonymous';
-          s.setAttribute('data-rebroker-clerk', 'true');
-          s.setAttribute('data-clerk-publishable-key', cfg.publishableKey);
-          s.src = cfg.frontendApi
-            ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`
-            : 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6/dist/clerk.browser.js';
-          s.onload = done;
-          s.onerror = () => { try { s.remove(); } catch {} fail('Could not reach Clerk CDN. Check internet connection or clerkFrontendApi.'); };
-          document.head.appendChild(s);
-        });
-      }
+      const corePrimary = cfg.frontendApi ? `https://${cfg.frontendApi}/npm/@clerk/clerk-js@6/dist/clerk.browser.js` : '';
+      const coreFallback = 'https://cdn.jsdelivr.net/npm/@clerk/clerk-js@6/dist/clerk.browser.js';
+      const uiPrimary = cfg.frontendApi ? `https://${cfg.frontendApi}/npm/@clerk/ui@1/dist/ui.browser.js` : '';
+      const uiFallback = 'https://cdn.jsdelivr.net/npm/@clerk/ui@1/dist/ui.browser.js';
+
+      await Promise.all([
+        loadClerkScriptWithFallback({
+          attrName: 'data-rebroker-clerk',
+          primarySrc: corePrimary,
+          fallbackSrc: coreFallback,
+          isReady: () => Boolean(window.Clerk)
+        }),
+        loadClerkScriptWithFallback({
+          attrName: 'data-rebroker-clerk-ui',
+          primarySrc: uiPrimary,
+          fallbackSrc: uiFallback,
+          isReady: () => Boolean(window.__internal_ClerkUICtor)
+        }).catch(() => {})
+      ]);
+
       if (!window.Clerk) throw new Error('Clerk SDK did not initialize.');
       const inst = typeof window.Clerk === 'function' ? new window.Clerk(cfg.publishableKey) : window.Clerk;
       if (!inst.loaded) {
-        await inst.load({ publishableKey: cfg.publishableKey });
+        const loadOpts = { publishableKey: cfg.publishableKey };
+        if (window.__internal_ClerkUICtor) {
+          loadOpts.ui = { ClerkUI: window.__internal_ClerkUICtor };
+        }
+        await inst.load(loadOpts);
       }
       clerkInstance = inst;
       return inst;
@@ -321,22 +389,84 @@
     } catch {}
   }
 
+  function buildNormalizedClerkOtpError(err, email, fallbackMsg = 'Could not send Clerk verification code.') {
+    const firstErr = err?.errors?.[0];
+    const code = String(firstErr?.code || err?.code || '');
+    const rawMsg = String(firstErr?.longMessage || firstErr?.message || err?.message || '');
+    const lower = rawMsg.toLowerCase();
+    if (code === 'too_many_requests' || err?.status === 429 || lower.includes('too many')) {
+      const secMatch = rawMsg.match(/(\d+)\s*second/i);
+      const parsedSec = Number(firstErr?.meta?.retryAfter || err?.retryAfter || (secMatch ? secMatch[1] : 0)) || 45;
+      const waitSec = Math.min(180, Math.max(30, parsedSec));
+      setClerkOtpCooldown(email, waitSec);
+      const rateErr = new Error(`Too many OTP requests. Please wait ~${waitSec} seconds before retrying.`);
+      rateErr.code = 'OTP_RATE_LIMITED';
+      rateErr.retryAfterSec = waitSec;
+      return rateErr;
+    }
+    if (code.includes('not_allowed') || lower.includes('restricted')) {
+      return new Error('Access restricted to invited brokerage partners. Contact Admin to activate your email.');
+    }
+    return new Error(rawMsg || fallbackMsg);
+  }
+
   async function sendEmailOtpClerk(email) {
     const normalized = String(email || '').trim().toLowerCase();
+    const cooldownRem = getClerkOtpCooldownRemainingSec(normalized);
+    if (cooldownRem > 0) {
+      const rateErr = new Error(`Please wait ~${cooldownRem} seconds before requesting another OTP.`);
+      rateErr.code = 'OTP_RATE_LIMITED';
+      rateErr.retryAfterSec = cooldownRem;
+      throw rateErr;
+    }
+
     const clerk = await ensureClerkLoaded();
     if (!clerk) throw new Error('Clerk is not configured.');
-    if (clerkOngoingFlow?.mode === 'secondFactor' && clerkOngoingFlow?.email === normalized && clerkOngoingFlow?.obj) {
-      const sf = (clerkOngoingFlow.obj.supportedSecondFactors || []).find(f => f.strategy === 'email_code');
-      if (sf) {
+
+    // Reuse an active verification flow for the same email to avoid burning extra Clerk API calls
+    if (clerkOngoingFlow?.email === normalized && clerkOngoingFlow?.obj) {
+      if (clerkOngoingFlow.mode === 'secondFactor') {
+        const sf = (clerkOngoingFlow.obj.supportedSecondFactors || []).find(f => f.strategy === 'email_code');
+        if (sf) {
+          try {
+            await clerkOngoingFlow.obj.prepareSecondFactor({
+              strategy: 'email_code',
+              ...(sf.emailAddressId ? { emailAddressId: sf.emailAddressId } : {})
+            });
+            setClerkOtpCooldown(normalized, 30);
+            return true;
+          } catch (sfErr) {
+            const normErr = buildNormalizedClerkOtpError(sfErr, normalized);
+            if (normErr.code === 'OTP_RATE_LIMITED') throw normErr;
+            clerkOngoingFlow = null;
+          }
+        }
+      } else if (clerkOngoingFlow.mode === 'signUp') {
         try {
-          await clerkOngoingFlow.obj.prepareSecondFactor({
-            strategy: 'email_code',
-            ...(sf.emailAddressId ? { emailAddressId: sf.emailAddressId } : {})
-          });
+          await clerkOngoingFlow.obj.prepareEmailAddressVerification({ strategy: 'email_code' });
+          setClerkOtpCooldown(normalized, 30);
           return true;
-        } catch {}
+        } catch (suRetryErr) {
+          const normErr = buildNormalizedClerkOtpError(suRetryErr, normalized);
+          if (normErr.code === 'OTP_RATE_LIMITED') throw normErr;
+          clerkOngoingFlow = null;
+        }
+      } else if (clerkOngoingFlow.mode === 'signIn') {
+        const ef = (clerkOngoingFlow.obj.supportedFirstFactors || []).find(f => f.strategy === 'email_code');
+        if (ef) {
+          try {
+            await clerkOngoingFlow.obj.prepareFirstFactor({ strategy: 'email_code', emailAddressId: ef.emailAddressId });
+            setClerkOtpCooldown(normalized, 30);
+            return true;
+          } catch (siRetryErr) {
+            const normErr = buildNormalizedClerkOtpError(siRetryErr, normalized);
+            if (normErr.code === 'OTP_RATE_LIMITED') throw normErr;
+            clerkOngoingFlow = null;
+          }
+        }
       }
     }
+
     if (clerk.user || clerk.session) {
       try { await clerk.signOut(); } catch {}
     }
@@ -348,31 +478,23 @@
       }
       await si.prepareFirstFactor({ strategy: 'email_code', emailAddressId: emailFactor.emailAddressId });
       clerkOngoingFlow = { mode: 'signIn', obj: si, email: normalized };
+      setClerkOtpCooldown(normalized, 30);
       return true;
     } catch (err) {
       const firstErr = err?.errors?.[0];
       const code = firstErr?.code || '';
-      const rawMsg = String(firstErr?.longMessage || firstErr?.message || err?.message || '');
       if (code === 'form_identifier_not_found') {
         try {
           const su = await clerk.client.signUp.create({ emailAddress: normalized });
           await su.prepareEmailAddressVerification({ strategy: 'email_code' });
           clerkOngoingFlow = { mode: 'signUp', obj: su, email: normalized };
+          setClerkOtpCooldown(normalized, 30);
           return true;
         } catch (suErr) {
-          const suFirst = suErr?.errors?.[0];
-          const suCode = suFirst?.code || '';
-          const suMsg = String(suFirst?.longMessage || suFirst?.message || suErr?.message || '');
-          if (suCode.includes('not_allowed') || suMsg.toLowerCase().includes('restricted')) {
-            throw new Error('Access restricted to invited brokerage partners. Contact Admin to activate your email.');
-          }
-          throw new Error(suMsg || 'Could not send Clerk OTP code.');
+          throw buildNormalizedClerkOtpError(suErr, normalized, 'Could not send Clerk OTP code.');
         }
       }
-      if (code === 'too_many_requests' || rawMsg.toLowerCase().includes('too many')) {
-        throw new Error('Too many OTP requests. Please wait ~30 seconds before retrying.');
-      }
-      throw new Error(rawMsg || 'Could not send Clerk verification code.');
+      throw buildNormalizedClerkOtpError(err, normalized, 'Could not send Clerk verification code.');
     }
   }
 
@@ -393,8 +515,8 @@
         attemptRes = await clerkOngoingFlow.obj.attemptFirstFactor({ strategy: 'email_code', code: token });
       }
     } catch (err) {
-      const firstErr = err?.errors?.[0];
-      throw new Error(firstErr?.longMessage || firstErr?.message || err?.message || 'Invalid or expired verification code.');
+      const normErr = buildNormalizedClerkOtpError(err, normalized, 'Invalid or expired verification code.');
+      throw normErr;
     }
     if (attemptRes && (attemptRes.status === 'needs_second_factor' || attemptRes.status === 'needs_client_trust')) {
       const emailSecondFactor = (attemptRes.supportedSecondFactors || []).find(f => f.strategy === 'email_code');
@@ -404,17 +526,44 @@
           ...(emailSecondFactor.emailAddressId ? { emailAddressId: emailSecondFactor.emailAddressId } : {})
         });
         clerkOngoingFlow = { mode: 'secondFactor', obj: attemptRes, email: normalized };
+        setClerkOtpCooldown(normalized, 30);
         const sfErr = new Error('New device verification required! Enter the 2nd 6-digit security code just sent to your email.');
         sfErr.code = 'CLERK_SECOND_FACTOR_REQUIRED';
         throw sfErr;
+      }
+    }
+    // Clerk Core 3 Protect check (Turnstile / Speed Bump) resolution when required on sign-up/sign-in
+    if (
+      attemptRes &&
+      attemptRes.status !== 'complete' &&
+      (attemptRes.protectCheck ||
+        attemptRes.status === 'needs_protect_check' ||
+        (Array.isArray(attemptRes.missingFields) && attemptRes.missingFields.includes('protect_check')))
+    ) {
+      if (typeof clerk.__internal_resolvePendingProtectCheck === 'function') {
+        try {
+          await clerk.__internal_resolvePendingProtectCheck(clerkOngoingFlow.mode === 'signUp' ? 'signIn' : 'signUp');
+          const refreshed = clerkOngoingFlow.mode === 'signUp' ? clerk.client?.signUp : clerk.client?.signIn;
+          if (refreshed && refreshed.id === attemptRes.id) {
+            attemptRes = refreshed;
+          } else if (typeof attemptRes.reload === 'function') {
+            attemptRes = await attemptRes.reload();
+          }
+        } catch (protectErr) {
+          throw new Error(protectErr?.message || 'Security verification challenge was cancelled or failed. Please try again.');
+        }
       }
     }
     if (!attemptRes || attemptRes.status !== 'complete' || !attemptRes.createdSessionId) {
       if (Array.isArray(attemptRes?.missingFields) && attemptRes.missingFields.includes('password')) {
         throw new Error('Password is still required in Clerk. Turn OFF "Sign-up with password" under Clerk -> User & Authentication -> Password.');
       }
-      throw new Error('Verification incomplete. Please request a fresh code or check Clerk passwordless settings.');
+      if (Array.isArray(attemptRes?.missingFields) && attemptRes.missingFields.includes('protect_check')) {
+        throw new Error('Security verification check did not complete. Please disable ad-blockers/VPN or reload the page and try again.');
+      }
+      throw new Error('Verification incomplete. Please check your 6-digit code or Clerk passwordless settings.');
     }
+    setClerkOtpCooldown(normalized, 0);
     await clerk.setActive({ session: attemptRes.createdSessionId });
     clerkOngoingFlow = null;
 
@@ -1449,6 +1598,146 @@
     }
   }
 
+  // --- UNLIMITED LOCAL PERSISTENCE (IndexedDB + Quota-Safe localStorage Fallback) ---
+  const BROKERAI_IDB_NAME = 'brokerai_workspace_idb';
+  const BROKERAI_IDB_STORE = 'collections';
+  const STORAGE_COLLECTION_KEYS = {
+    'brokerai.leads': 'leads',
+    'brokerai.properties': 'properties',
+    'brokerai.visits': 'visits',
+    'brokerai.siteVisits': 'visits',
+    'brokerai.deals': 'deals',
+    'brokerai.documents': 'documents',
+    'brokerai.commissions': 'commissions',
+    'brokerai.followUps': 'followUps',
+    'brokerai.followups': 'followUps',
+    'brokerai.teamRoster': 'teamRoster'
+  };
+
+  function openBrokerAiIdb() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined') return resolve(null);
+        const req = indexedDB.open(BROKERAI_IDB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(BROKERAI_IDB_STORE)) {
+            db.createObjectStore(BROKERAI_IDB_STORE, { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function idbPutCollection(lsKey, value) {
+    return openBrokerAiIdb().then(db => {
+      if (!db) return false;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(BROKERAI_IDB_STORE, 'readwrite');
+          tx.objectStore(BROKERAI_IDB_STORE).put({ key: lsKey, value, updatedAt: Date.now() });
+          tx.oncomplete = () => { try { db.close(); } catch {} resolve(true); };
+          tx.onerror = () => { try { db.close(); } catch {} resolve(false); };
+        } catch {
+          try { db.close(); } catch {}
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  function idbGetCollection(lsKey) {
+    return openBrokerAiIdb().then(db => {
+      if (!db) return null;
+      return new Promise((resolve) => {
+        try {
+          const tx = db.transaction(BROKERAI_IDB_STORE, 'readonly');
+          const req = tx.objectStore(BROKERAI_IDB_STORE).get(lsKey);
+          req.onsuccess = () => {
+            const res = req.result?.value ?? null;
+            try { db.close(); } catch {}
+            resolve(res);
+          };
+          req.onerror = () => { try { db.close(); } catch {} resolve(null); };
+        } catch {
+          try { db.close(); } catch {}
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  function trimHeavyMediaForLocalFallback(items) {
+    if (!Array.isArray(items)) return items;
+    return items.map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const copy = { ...item };
+      if (Array.isArray(copy.images)) {
+        copy.images = copy.images
+          .map(img => (typeof img === 'string' && img.startsWith('data:image/') && img.length > 25000) ? '' : img)
+          .filter(Boolean);
+        copy._hasIdbMedia = true;
+      }
+      if (typeof copy.floorPlan === 'string' && copy.floorPlan.startsWith('data:image/') && copy.floorPlan.length > 25000) {
+        copy.floorPlan = '';
+        copy._hasIdbMedia = true;
+      }
+      return copy;
+    });
+  }
+
+  function safeSaveCollectionStorage(lsKey, dataArr) {
+    const clean = Array.isArray(dataArr) ? dataArr : [];
+    idbPutCollection(lsKey, clean);
+    try {
+      localStorage.setItem(lsKey, JSON.stringify(clean));
+      return true;
+    } catch {
+      try {
+        const light = trimHeavyMediaForLocalFallback(clean);
+        localStorage.setItem(lsKey, JSON.stringify(light));
+        localStorage.setItem('brokerai.idbOverflow', 'true');
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  async function hydrateWorkspaceCollectionsFromIdb() {
+    if (typeof indexedDB === 'undefined') return false;
+    if (isE2EEEnabled() && !isE2EEUnlocked()) return false;
+    let restoredAny = false;
+    const targets = [
+      { lsKey: 'brokerai.properties', stateKey: 'properties' },
+      { lsKey: 'brokerai.documents', stateKey: 'documents' },
+      { lsKey: 'brokerai.leads', stateKey: 'leads' },
+      { lsKey: 'brokerai.visits', stateKey: 'visits' },
+      { lsKey: 'brokerai.deals', stateKey: 'deals' },
+      { lsKey: 'brokerai.commissions', stateKey: 'commissions' },
+      { lsKey: 'brokerai.followUps', stateKey: 'followUps' },
+      { lsKey: 'brokerai.teamRoster', stateKey: 'teamRoster' }
+    ];
+    for (const { lsKey, stateKey } of targets) {
+      const idbVal = await idbGetCollection(lsKey);
+      if (!Array.isArray(idbVal) || !idbVal.length) continue;
+      const filtered = (typeof isSampleDemoRecord === 'function' && (isPayingClientSession() || localStorage.getItem('brokerai.cleanStart') === 'true'))
+        ? idbVal.filter(x => !isSampleDemoRecord(x))
+        : idbVal;
+      const cur = Array.isArray(state?.[stateKey]) ? state[stateKey] : [];
+      const curHasTrimmed = cur.some(x => x && x._hasIdbMedia);
+      if (filtered.length > cur.length || curHasTrimmed) {
+        if (state) state[stateKey] = filtered;
+        restoredAny = true;
+      }
+    }
+    return restoredAny;
+  }
+
   function readLocalCollectionForPro(collection) {
     const cfg = PRO_SYNC_COLLECTIONS[collection];
     if (!cfg) return [];
@@ -1471,9 +1760,10 @@
     if (cfg.stateKey) state[cfg.stateKey] = clean;
     try {
       if (isE2EEEnabled() && isE2EEUnlocked()) {
+        idbPutCollection(cfg.lsKey, clean);
         scheduleE2EELocalSweep();
       } else if (!state?.e2eeLocked) {
-        localStorage.setItem(cfg.lsKey, JSON.stringify(clean));
+        safeSaveCollectionStorage(cfg.lsKey, clean);
       }
     } catch {}
   }
@@ -2487,6 +2777,11 @@ const demoDocuments = [
       localStorage.setItem('brokerai.cleanStart', 'true');
       localStorage.setItem('brokerai.sampleDismissed', 'true');
     } catch {}
+    ['brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
+     'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
+     'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'].forEach(k => {
+      if (typeof idbPutCollection === 'function') idbPutCollection(k, []);
+    });
     if (typeof state !== 'undefined' && state) {
       state.leads = [];
       state.properties = [];
@@ -4849,13 +5144,17 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v221 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v223 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
       </main>`;
 
       bindPlanCtaButtons(false);
+
+      if (isClerkActive) {
+        ensureClerkLoaded().catch(() => {});
+      }
 
       const backHomeBtn = document.querySelector('#auth-back-home-btn');
       if (backHomeBtn) {
@@ -4887,10 +5186,49 @@ const demoDocuments = [
       const emailInput = document.querySelector('#auth-email-input');
       const sendBtn = document.querySelector('#send-otp-btn');
       const errBox = document.querySelector('#auth-error-box');
+      const idleSendLabel = isClerkActive ? 'Send 6-Digit OTP Code →' : 'Send Private Login Link / OTP →';
+      let sendCooldownTimer = null;
+      let isSendingOtp = false;
+
+      const applySendCooldown = (seconds) => {
+        if (sendCooldownTimer) { clearInterval(sendCooldownTimer); sendCooldownTimer = null; }
+        let rem = Math.max(0, Math.ceil(Number(seconds) || 0));
+        if (!sendBtn || rem <= 0) {
+          if (sendBtn) {
+            sendBtn.disabled = false;
+            sendBtn.textContent = idleSendLabel;
+          }
+          return;
+        }
+        sendBtn.disabled = true;
+        sendBtn.textContent = `Please wait ${rem}s before retrying...`;
+        sendCooldownTimer = setInterval(() => {
+          rem--;
+          if (!document.querySelector('#send-otp-btn')) {
+            clearInterval(sendCooldownTimer);
+            sendCooldownTimer = null;
+            return;
+          }
+          if (rem <= 0) {
+            clearInterval(sendCooldownTimer);
+            sendCooldownTimer = null;
+            sendBtn.disabled = false;
+            sendBtn.textContent = idleSendLabel;
+          } else {
+            sendBtn.textContent = `Please wait ${rem}s before retrying...`;
+          }
+        }, 1000);
+      };
+
+      if (isClerkActive && state.authEmail) {
+        const existingRem = getClerkOtpCooldownRemainingSec(state.authEmail);
+        if (existingRem > 0) applySendCooldown(existingRem);
+      }
 
       if (form) {
         form.onsubmit = async (e) => {
           e.preventDefault();
+          if (isSendingOtp) return;
           const email = (emailInput?.value || '').trim().toLowerCase();
           if (!email || !email.includes('@')) {
             showToast('⚠️ Please enter a valid email address', 'error');
@@ -4901,6 +5239,7 @@ const demoDocuments = [
             return;
           }
 
+          isSendingOtp = true;
           if (sendBtn) {
             sendBtn.disabled = true;
             sendBtn.textContent = 'Sending verification code...';
@@ -4909,6 +5248,7 @@ const demoDocuments = [
 
           try {
             await sendEmailOtpSupabase(email);
+            if (sendCooldownTimer) { clearInterval(sendCooldownTimer); sendCooldownTimer = null; }
             state.authEmail = email;
             state.authStep = 'OTP';
             showToast(isClerkActive ? '✓ 6-digit OTP sent via Clerk! Check your inbox.' : '✓ Check your email! Click the Log In link or enter your 6-digit OTP.', 'success');
@@ -4918,10 +5258,14 @@ const demoDocuments = [
               errBox.innerHTML = `<div class="notice error" style="margin-bottom:14px;text-align:left;">${esc(err.message || 'Could not send OTP.')}</div>`;
             }
             showToast(err.message || 'Access restricted', 'error');
-            if (sendBtn) {
+            if (err?.code === 'OTP_RATE_LIMITED' || Number(err?.retryAfterSec) > 0) {
+              applySendCooldown(err.retryAfterSec || 45);
+            } else if (sendBtn) {
               sendBtn.disabled = false;
-              sendBtn.textContent = isClerkActive ? 'Send 6-Digit OTP Code →' : 'Send Private Login Link / OTP →';
+              sendBtn.textContent = idleSendLabel;
             }
+          } finally {
+            isSendingOtp = false;
           }
         };
       }
@@ -4984,39 +5328,68 @@ const demoDocuments = [
     const errEl = document.querySelector('#otp-verify-error');
     const resendBtn = document.querySelector('#resend-otp-btn');
 
-    const initialResendWait = isClerkActive ? 15 : 60;
-    if (resendBtn) resendBtn.textContent = `Resend in ${initialResendWait}s`;
-    let resendSeconds = initialResendWait;
-    const resendInterval = setInterval(() => {
-      resendSeconds--;
-      if (!document.querySelector('#resend-otp-btn')) {
-        clearInterval(resendInterval);
+    const initialResendWait = isClerkActive
+      ? Math.max(30, getClerkOtpCooldownRemainingSec(displayEmail))
+      : 60;
+    let resendInterval = null;
+    const startResendCountdown = (waitSecs) => {
+      if (resendInterval) { clearInterval(resendInterval); resendInterval = null; }
+      let resendSeconds = Math.max(0, Math.ceil(Number(waitSecs) || 0));
+      if (!resendBtn || resendSeconds <= 0) {
+        if (resendBtn) {
+          resendBtn.disabled = false;
+          resendBtn.style.cursor = 'pointer';
+          resendBtn.style.color = '#2563eb';
+          resendBtn.textContent = 'Resend OTP';
+        }
         return;
       }
-      if (resendSeconds <= 0) {
-        clearInterval(resendInterval);
-        resendBtn.disabled = false;
-        resendBtn.style.cursor = 'pointer';
-        resendBtn.style.color = '#2563eb';
-        resendBtn.textContent = 'Resend OTP';
-      } else {
-        resendBtn.textContent = `Resend in ${resendSeconds}s`;
-      }
-    }, 1000);
+      resendBtn.disabled = true;
+      resendBtn.style.cursor = 'not-allowed';
+      resendBtn.style.color = '#64748b';
+      resendBtn.textContent = `Resend in ${resendSeconds}s`;
+      resendInterval = setInterval(() => {
+        resendSeconds--;
+        if (!document.querySelector('#resend-otp-btn')) {
+          clearInterval(resendInterval);
+          resendInterval = null;
+          return;
+        }
+        if (resendSeconds <= 0) {
+          clearInterval(resendInterval);
+          resendInterval = null;
+          resendBtn.disabled = false;
+          resendBtn.style.cursor = 'pointer';
+          resendBtn.style.color = '#2563eb';
+          resendBtn.textContent = 'Resend OTP';
+        } else {
+          resendBtn.textContent = `Resend in ${resendSeconds}s`;
+        }
+      }, 1000);
+    };
+    startResendCountdown(initialResendWait);
 
     if (resendBtn) {
       resendBtn.onclick = async () => {
         if (resendBtn.disabled) return;
         resendBtn.disabled = true;
+        resendBtn.style.cursor = 'not-allowed';
         resendBtn.textContent = 'Sending...';
+        if (errEl) errEl.innerHTML = '';
         try {
           await sendEmailOtpSupabase(state.authEmail);
           showToast('✓ New 6-digit OTP sent to your email!', 'success');
           authView('otp');
         } catch (err) {
+          if (errEl) {
+            errEl.innerHTML = `<div class="notice error" style="margin-bottom:14px;text-align:left;">${esc(err.message || 'Failed to resend OTP')}</div>`;
+          }
           showToast(err.message || 'Failed to resend OTP', 'error');
-          resendBtn.disabled = false;
-          resendBtn.textContent = 'Resend OTP';
+          if (err?.code === 'OTP_RATE_LIMITED' || Number(err?.retryAfterSec) > 0) {
+            startResendCountdown(err.retryAfterSec || 45);
+          } else {
+            startResendCountdown(0);
+          }
         }
       };
     }
@@ -9443,8 +9816,8 @@ ${agencyBranding}
     let currentImages = propObj?.images ? [...propObj.images] : [];
     let currentFloorPlan = propObj?.floorPlan || null;
 
-    // Fast HTML5 Canvas Image Downscaler & Compressor
-    function compressImageFile(file, maxWidth = 1280, maxHeight = 1280, quality = 0.8) {
+    // Fast HTML5 Canvas Image Downscaler & Compressor (targets compact <110KB mobile JPEGs)
+    function compressImageFile(file, maxWidth = 960, maxHeight = 960, quality = 0.72) {
       return new Promise((resolve) => {
         if (!file || !file.type || !file.type.startsWith('image/')) {
           return resolve(null);
@@ -9478,7 +9851,13 @@ ${agencyBranding}
                 const ctx = canvas.getContext('2d');
                 if (ctx) {
                   ctx.drawImage(img, 0, 0, width, height);
-                  const compressed = canvas.toDataURL('image/jpeg', quality);
+                  let compressed = canvas.toDataURL('image/jpeg', quality);
+                  if (compressed.length > 140000) {
+                    compressed = canvas.toDataURL('image/jpeg', Math.max(0.45, quality - 0.18));
+                  }
+                  if (compressed.length > 160000) {
+                    compressed = canvas.toDataURL('image/jpeg', 0.42);
+                  }
                   resolve(compressed);
                 } else {
                   resolve(rawDataUrl);
@@ -9818,9 +10197,12 @@ ${agencyBranding}
         if (typeof demoProperties !== 'undefined') demoProperties.unshift(payload);
       }
 
-      localStorage.setItem('brokerai.properties', JSON.stringify(state.properties));
+      safeSaveCollectionStorage('brokerai.properties', state.properties);
       if (isProProp && typeof pushProRecordToCloud === 'function') {
         pushProRecordToCloud('properties', payload);
+      }
+      if (isProProp && !isE2EEEnabled() && typeof publishPublicMicrositeToCloud === 'function') {
+        publishPublicMicrositeToCloud(payload);
       }
       showToast(`✓ Property "${esc(title)}" saved to active inventory!`, 'success');
 
@@ -21070,6 +21452,10 @@ Best regards,
       } else if (hasEncryptedLocalRecords()) {
         state.e2eeLocked = true;
       }
+    } else if (typeof hydrateWorkspaceCollectionsFromIdb === 'function') {
+      hydrateWorkspaceCollectionsFromIdb().then(restored => {
+        if (restored && typeof render === 'function') render();
+      }).catch(() => {});
     }
     if (state.token) syncSupabaseClientSessionOnBoot();
     render();
