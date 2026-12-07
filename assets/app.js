@@ -746,7 +746,9 @@
     state.currentPlan = planTier;
     localStorage.setItem('brokerai.currentPlan', planTier);
 
-    const workspaceOwnerEmail = String(clientRow.workspace_owner_email || normalizedEmail).trim().toLowerCase();
+    const workspaceOwnerEmail = isSuperAdmin
+      ? normalizedEmail
+      : String(clientRow.workspace_owner_email || normalizedEmail).trim().toLowerCase();
     state.user = {
       fullName: clientRow.owner_name || 'Partner Broker',
       role: lockedVerifiedRole,
@@ -780,7 +782,7 @@
         prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
         cleanAlready = localStorage.getItem('brokerai.cleanStart') === 'true';
       } catch {}
-      if (!cleanAlready || (prevEmail && prevEmail !== normalizedEmail)) {
+      if (!cleanAlready || !prevEmail || prevEmail !== normalizedEmail) {
         clearWorkspaceToEmpty();
       } else {
         try {
@@ -796,7 +798,7 @@
     } else {
       let prevEmail = '';
       try { prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase(); } catch {}
-      if (prevEmail && prevEmail !== normalizedEmail) {
+      if (!prevEmail || prevEmail !== normalizedEmail) {
         clearWorkspaceToEmpty();
       }
       try { localStorage.setItem('brokerai.lastAccountEmail', normalizedEmail); } catch {}
@@ -806,6 +808,8 @@
     startClerkTokenKeepAlive();
     if (planTier === 'pro' && !isSuperAdmin && typeof startProCloudSync === 'function') {
       startProCloudSync({ runMigration: true }).catch(() => {});
+    } else if (typeof stopProCloudSync === 'function') {
+      stopProCloudSync();
     }
     return { isSuperAdmin, planTier };
   }
@@ -901,6 +905,11 @@
   async function upsertSupabaseClientLicense(record) {
     const { configured } = getSupabaseConfig();
     if (!configured || !isVerifiedSuperAdmin()) return { synced: false };
+    const targetEmail = String(record.email || '').trim().toLowerCase();
+    const ownerSelfEmail = String(state?.user?.email || '').trim().toLowerCase();
+    if (!targetEmail || (ownerSelfEmail && targetEmail === ownerSelfEmail)) {
+      return { synced: false, error: 'Cannot overwrite your own active Super Admin account.' };
+    }
     try {
       const normTier = normalizePlanId(record.plan || 'pro');
       const resolvedMaxDevices = Number(record.maxDevices) || (normTier === 'agency' ? 10 : (normTier === 'pro' ? 2 : 1));
@@ -909,7 +918,7 @@
         bearerToken: state.token,
         prefer: 'resolution=merge-duplicates,return=representation',
         body: {
-          email: String(record.email || '').trim().toLowerCase(),
+          email: targetEmail,
           phone: record.phone || '',
           owner_name: record.ownerName || 'Principal Broker',
           agency_name: record.agencyName || 'Brokerage Partner',
@@ -978,7 +987,9 @@
 
       state.currentPlan = tier;
       state.isOwnerAuthenticated = row.role === 'SUPER_ADMIN';
-      const workspaceOwnerEmail = String(row.workspace_owner_email || email).trim().toLowerCase();
+      const workspaceOwnerEmail = row.role === 'SUPER_ADMIN'
+        ? email
+        : String(row.workspace_owner_email || email).trim().toLowerCase();
       state.user = {
         ...state.user,
         fullName: row.owner_name || state.user.fullName,
@@ -1001,7 +1012,7 @@
       if (state.isOwnerAuthenticated) {
         let prevEmail = '';
         try { prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase(); } catch {}
-        if (prevEmail && prevEmail !== email) {
+        if (!prevEmail || prevEmail !== email) {
           clearWorkspaceToEmpty();
         }
         localStorage.setItem('brokerai.owner_auth', 'true');
@@ -1009,7 +1020,7 @@
       } else {
         localStorage.removeItem('brokerai.owner_auth');
         const prevEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
-        if (localStorage.getItem('brokerai.cleanStart') !== 'true' || (prevEmail && prevEmail !== email)) {
+        if (localStorage.getItem('brokerai.cleanStart') !== 'true' || !prevEmail || prevEmail !== email) {
           clearWorkspaceToEmpty();
         } else {
           if (typeof stripSampleDemoDataFromStateAndStorage === 'function') {
@@ -1019,8 +1030,10 @@
         }
         localStorage.setItem('brokerai.lastAccountEmail', email);
       }
-      if (tier === 'pro' && typeof startProCloudSync === 'function') {
+      if (tier === 'pro' && !state.isOwnerAuthenticated && typeof startProCloudSync === 'function') {
         startProCloudSync({ runMigration: true }).catch(() => {});
+      } else if (typeof stopProCloudSync === 'function') {
+        stopProCloudSync();
       }
       if (typeof render === 'function') render();
     } catch (err) {
@@ -1875,6 +1888,8 @@
       updateProSyncStatusUI('E2EE_LOCKED', 'Unlock encryption key to sync');
       return { queued: false, locked: true };
     }
+    const expectedSyncToken = state.token;
+    const expectedSyncOwner = getProWorkspaceOwnerEmail();
     const recordId = String(rawRecordId);
     const deleted = !!options.deleted;
     const syncKey = `${collection}::${recordId}`;
@@ -1961,6 +1976,9 @@
         return { conflict: true, record: conflictRecord };
       }
 
+      if (state.token !== expectedSyncToken || !isProCloserUser() || getProWorkspaceOwnerEmail() !== expectedSyncOwner) {
+        return { skipped: true, staleSession: true };
+      }
       const savedRecord = result?.record || conflictRecord;
       if (!deleted && savedRecord) {
         const list = readLocalCollectionForPro(collection);
@@ -2151,7 +2169,12 @@
 
   async function pullProWorkspaceFromCloud(cloudRowsCache = null) {
     if (!isProCloserUser()) return { skipped: true };
+    const expectedSyncToken = state.token;
+    const expectedSyncOwner = getProWorkspaceOwnerEmail();
     const rows = Array.isArray(cloudRowsCache) ? cloudRowsCache : await fetchProCloudRows();
+    if (state.token !== expectedSyncToken || !isProCloserUser() || getProWorkspaceOwnerEmail() !== expectedSyncOwner) {
+      return { skipped: true, staleSession: true, changed: false };
+    }
     const hasEncryptedCloud = rows.some(r => r && !r.deleted && r.payload && r.payload._e2ee === true);
     if (hasEncryptedCloud && !getSessionE2EEPass()) {
       e2eePendingCloudRows = rows;
@@ -2275,6 +2298,9 @@
           }
         }
         finalMerged = deduped;
+      }
+      if (state.token !== expectedSyncToken || !isProCloserUser() || getProWorkspaceOwnerEmail() !== expectedSyncOwner) {
+        return { skipped: true, staleSession: true, changed: false };
       }
       writeLocalCollectionForPro(col, finalMerged);
     }
@@ -2920,17 +2946,19 @@ const demoDocuments = [
      'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'].forEach(k => {
       if (typeof idbPutCollection === 'function') idbPutCollection(k, []);
     });
-    if (typeof state !== 'undefined' && state) {
-      state.leads = [];
-      state.properties = [];
-      state.documents = [];
-      state.visits = [];
-      state.deals = [];
-      state.commissions = [];
-      state.followUps = [];
-      state.teamRoster = [];
-      state.notifications = [];
-    }
+    try {
+      if (typeof state !== 'undefined' && state) {
+        state.leads = [];
+        state.properties = [];
+        state.documents = [];
+        state.visits = [];
+        state.deals = [];
+        state.commissions = [];
+        state.followUps = [];
+        state.teamRoster = [];
+        state.notifications = [];
+      }
+    } catch {}
   }
 
   function restoreSampleWorkspaceData() {
@@ -3081,15 +3109,39 @@ const demoDocuments = [
   }
 
   function clearAuthSessionStorage() {
+    const crmCollectionKeys = [
+      'brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
+      'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
+      'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'
+    ];
     try {
       [
         'brokerai.token', 'brokerai.refreshToken', 'brokerai.authProvider', 'brokerai.user', 'brokerai.demo',
         'brokerai.owner_auth', 'brokerai.activeLicense', 'brokerai.boundDevices',
         'brokerai.lastAccountEmail', 'brokerai.cleanStart', 'brokerai.sampleDismissed',
-        'brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
-        'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
-        'brokerai.followUps', 'brokerai.branchDesks', 'brokerai.teamRoster'
+        ...crmCollectionKeys
       ].forEach(k => localStorage.removeItem(k));
+    } catch {}
+    crmCollectionKeys.forEach(k => {
+      if (typeof idbPutCollection === 'function') idbPutCollection(k, []);
+    });
+    try {
+      if (typeof state !== 'undefined' && state) {
+        state.leads = [];
+        state.properties = [];
+        state.documents = [];
+        state.visits = [];
+        state.deals = [];
+        state.commissions = [];
+        state.followUps = [];
+        state.teamRoster = [];
+        state.notifications = [];
+      }
+    } catch {}
+    try {
+      if (typeof proSyncMutationEpoch !== 'undefined') proSyncMutationEpoch += 1;
+      if (typeof inFlightProPushKeys !== 'undefined') inFlightProPushKeys.clear();
+      if (typeof recentlySyncedProRecords !== 'undefined') recentlySyncedProRecords.clear();
     } catch {}
     if (typeof clearE2EERuntime === 'function') clearE2EERuntime();
   }
@@ -5300,7 +5352,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v229 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v230 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -21891,9 +21943,14 @@ Best regards,
         state.e2eeLocked = true;
       }
     } else if (typeof hydrateWorkspaceCollectionsFromIdb === 'function') {
-      hydrateWorkspaceCollectionsFromIdb().then(restored => {
-        if (restored && typeof render === 'function') render();
-      }).catch(() => {});
+      const bootEmail = String(state?.user?.email || '').trim().toLowerCase();
+      let lastEmail = '';
+      try { lastEmail = String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase(); } catch {}
+      if (state.token && bootEmail && lastEmail === bootEmail) {
+        hydrateWorkspaceCollectionsFromIdb().then(restored => {
+          if (restored && typeof render === 'function') render();
+        }).catch(() => {});
+      }
     }
     if (state.token) {
       syncSupabaseClientSessionOnBoot();
