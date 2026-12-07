@@ -1522,6 +1522,9 @@
   let proSyncTimer = null;
   let proSyncInFlight = false;
   let proOnlineListenerBound = false;
+  let proSyncMutationEpoch = 0;
+  const inFlightProPushKeys = new Map();
+  const recentlySyncedProRecords = new Map();
 
   function getCurrentPlanIdSafe() {
     try {
@@ -1874,6 +1877,9 @@
     }
     const recordId = String(rawRecordId);
     const deleted = !!options.deleted;
+    const syncKey = `${collection}::${recordId}`;
+    proSyncMutationEpoch += 1;
+    inFlightProPushKeys.set(syncKey, (inFlightProPushKeys.get(syncKey) || 0) + 1);
     const nowIso = new Date().toISOString();
     const expectedVersion = (typeof record._syncVersion === 'number' && !options.forceOverwrite) ? record._syncVersion : null;
     const prepared = record._e2ee === true ? record : {
@@ -1887,6 +1893,10 @@
       : (isE2EEEnabled() && isE2EEUnlocked() ? await e2eeEncryptObject(prepared) : prepared);
 
     if (isOfflineNow()) {
+      const rem = (inFlightProPushKeys.get(syncKey) || 1) - 1;
+      if (rem <= 0) inFlightProPushKeys.delete(syncKey);
+      else inFlightProPushKeys.set(syncKey, rem);
+      recentlySyncedProRecords.set(syncKey, { syncedAt: Date.now(), deleted, version: expectedVersion || 1 });
       enqueueProSyncOp({ collection, recordId, payload: wirePayload, deleted, expectedVersion });
       updateProSyncStatusUI('OFFLINE', 'Device offline');
       return { queued: true, offline: true };
@@ -1966,6 +1976,12 @@
       }
 
       // Drop matching item from offline queue if previously queued
+      proSyncMutationEpoch += 1;
+      recentlySyncedProRecords.set(syncKey, {
+        syncedAt: Date.now(),
+        deleted,
+        version: Number(savedRecord?.version) || (expectedVersion ? expectedVersion + 1 : 1)
+      });
       const q = getProSyncQueue().filter(op => `${op.collection}::${String(op.recordId)}` !== `${collection}::${recordId}`);
       saveProSyncQueue(q);
       updateProSyncStatusUI(q.length ? 'OFFLINE' : 'SYNCED');
@@ -1988,6 +2004,10 @@
       saveProSyncQueue(q);
       updateProSyncStatusUI('ERROR', err?.message || 'Sync rejected');
       return { synced: false, permanent: true, error: err?.message || 'Sync rejected' };
+    } finally {
+      const rem = (inFlightProPushKeys.get(syncKey) || 1) - 1;
+      if (rem <= 0) inFlightProPushKeys.delete(syncKey);
+      else inFlightProPushKeys.set(syncKey, rem);
     }
   }
 
@@ -2016,7 +2036,11 @@
     if (!cfg) return;
     const list = readLocalCollectionForPro(collection);
     const existing = list.find(x => String(x.id) === String(recordId)) || { id: recordId };
-    const nextList = list.filter(x => String(x.id) !== String(recordId));
+    const recordIdStr = String(recordId);
+    const delKey = `${collection}::${recordIdStr}`;
+    proSyncMutationEpoch += 1;
+    recentlySyncedProRecords.set(delKey, { syncedAt: Date.now(), deleted: true, version: (existing?._syncVersion || 0) + 1 });
+    const nextList = list.filter(x => String(x.id) !== recordIdStr);
     writeLocalCollectionForPro(collection, nextList);
     if (isProCloserUser()) {
       await pushProRecordToCloud(collection, { ...existing, updatedAt: new Date().toISOString() }, { deleted: true });
@@ -2159,13 +2183,23 @@
       const merged = [];
       const seen = new Set();
 
-      // Apply cloud records first (authoritative unless offline queue has unsynced local edit)
+      // Apply cloud records first (authoritative unless offline queue / in-flight push / recent local save is newer)
       for (const r of remoteRows) {
         const idStr = String(r.record_id);
+        const recKey = `${col}::${idStr}`;
         seen.add(idStr);
-        if (queueKeys.has(`${col}::${idStr}`) && localMap.has(idStr)) {
-          merged.push(localMap.get(idStr));
-          continue;
+        const localRec = localMap.get(idStr);
+        const recent = recentlySyncedProRecords.get(recKey);
+        const hasFreshLocalMutation = inFlightProPushKeys.has(recKey) || (recent && (Date.now() - recent.syncedAt) < 120000);
+        if (localRec && (queueKeys.has(recKey) || hasFreshLocalMutation)) {
+          const localNewerThanCloud = (Number(localRec._syncVersion) || 0) > (Number(r.version) || 0)
+            || getProRecordUpdatedTs(localRec) > new Date(r.updated_at || 0).getTime();
+          if (queueKeys.has(recKey) || inFlightProPushKeys.has(recKey) || localNewerThanCloud) {
+            if (!(recent?.deleted && r.deleted)) {
+              merged.push(localRec);
+            }
+            continue;
+          }
         }
         if (r.deleted) {
           if (localMap.has(idStr)) changed = true;
@@ -2182,7 +2216,6 @@
             return { locked: true, wrongKey: true, changed: false, rowCount: rows.length };
           }
         }
-        const localRec = localMap.get(idStr);
         const remoteRec = {
           ...(plainPayload || {}),
           id: plainPayload?.id ?? r.record_id,
@@ -2199,12 +2232,15 @@
         merged.push(remoteRec);
       }
 
-      // Preserve any local records queued offline or awaiting initial migration
+      // Preserve any local records queued offline, awaiting initial migration, in-flight, or synced within the last 2 minutes
       for (const item of localList) {
         if (!item || item.id === undefined || item.id === null) continue;
         const idStr = String(item.id);
         if (seen.has(idStr)) continue;
-        if (queueKeys.has(`${col}::${idStr}`) || !item._syncVersion) {
+        const recKey = `${col}::${idStr}`;
+        const recent = recentlySyncedProRecords.get(recKey);
+        const recentlySavedLocally = recent && !recent.deleted && (Date.now() - recent.syncedAt) < 120000;
+        if (queueKeys.has(recKey) || !item._syncVersion || inFlightProPushKeys.has(recKey) || recentlySavedLocally) {
           merged.push(item);
         } else {
           // Previously synced record disappeared from cloud
@@ -2258,7 +2294,11 @@
     updateProSyncStatusUI('SYNCING');
     try {
       await flushProSyncQueue();
-      const cloudRows = await fetchProCloudRows();
+      const fetchEpoch = proSyncMutationEpoch;
+      let cloudRows = await fetchProCloudRows();
+      if (proSyncMutationEpoch !== fetchEpoch && inFlightProPushKeys.size === 0) {
+        cloudRows = await fetchProCloudRows();
+      }
       let migrationResult = null;
       if (options.runMigration) {
         migrationResult = await migrateLocalDataToProCloud(cloudRows);
@@ -2749,12 +2789,29 @@ const demoDocuments = [
   ];
 
   
-  function isSampleDemoRecord(item) {
-    if (!item || typeof item !== 'object') return false;
-    if (item._isSampleDemo === true) return true;
-    const idStr = String(item.id ?? '');
-    if (!idStr) return false;
-    const staticSeedTeamOrDesk = [
+  function snapshotSampleDemoPool(arr) {
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .filter(Boolean)
+      .map(seed => ({
+        id: String(seed.id ?? ''),
+        name: seed.name,
+        title: seed.title,
+        propertyTitle: seed.propertyTitle,
+        dealTitle: seed.dealTitle,
+        email: seed.email
+      }));
+  }
+
+  const INITIAL_SAMPLE_DEMO_POOLS = [
+    snapshotSampleDemoPool(typeof demoLeads !== 'undefined' ? demoLeads : []),
+    snapshotSampleDemoPool(typeof demoProperties !== 'undefined' ? demoProperties : []),
+    snapshotSampleDemoPool(typeof demoFollowUps !== 'undefined' ? demoFollowUps : []),
+    snapshotSampleDemoPool(typeof demoVisits !== 'undefined' ? demoVisits : []),
+    snapshotSampleDemoPool(typeof demoDeals !== 'undefined' ? demoDeals : []),
+    snapshotSampleDemoPool(typeof demoCommissions !== 'undefined' ? demoCommissions : []),
+    snapshotSampleDemoPool(typeof demoDocuments !== 'undefined' ? demoDocuments : []),
+    [
       { id: 'desk-1', name: 'Hiranandani Estate Desk' },
       { id: 'desk-2', name: 'Majiwada Junction Desk' },
       { id: 'desk-3', name: 'Kolshet Road Desk' },
@@ -2763,18 +2820,15 @@ const demoDocuments = [
       { id: 'agent-2', email: 'mohak@mehtarealty.in' },
       { id: 'agent-3', email: 'pooja@mehtarealty.in' },
       { id: 'agent-4', email: 'rohan@mehtarealty.in' }
-    ];
-    const pools = [
-      demoLeads,
-      demoProperties,
-      demoFollowUps,
-      demoVisits,
-      demoDeals,
-      demoCommissions,
-      demoDocuments,
-      staticSeedTeamOrDesk
-    ];
-    for (const pool of pools) {
+    ]
+  ];
+
+  function isSampleDemoRecord(item) {
+    if (!item || typeof item !== 'object') return false;
+    if (item._isSampleDemo === true) return true;
+    const idStr = String(item.id ?? '');
+    if (!idStr) return false;
+    for (const pool of INITIAL_SAMPLE_DEMO_POOLS) {
       for (const seed of pool) {
         if (!seed || String(seed.id ?? '') !== idStr) continue;
         if (
@@ -5246,7 +5300,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v228 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v229 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -6275,14 +6329,14 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
           const idx = state.visits.findIndex(x => String(x.id) === String(visitObj.id));
           if (idx !== -1) state.visits[idx] = newVisit;
           else state.visits.unshift(newVisit);
-          if (typeof demoVisits !== 'undefined') {
+          if (state.demo && typeof demoVisits !== 'undefined') {
             const dIdx = demoVisits.findIndex(x => String(x.id) === String(visitObj.id));
             if (dIdx !== -1) demoVisits[dIdx] = newVisit;
             else demoVisits.unshift(newVisit);
           }
         } else {
           state.visits.unshift(newVisit);
-          if (typeof demoVisits !== 'undefined') demoVisits.unshift(newVisit);
+          if (state.demo && typeof demoVisits !== 'undefined') demoVisits.unshift(newVisit);
         }
         localStorage.setItem('brokerai.visits', JSON.stringify(state.visits));
         if (isPro && typeof pushProRecordToCloud === 'function') {
@@ -7853,13 +7907,13 @@ Best regards,
         const idx = state.leads.findIndex(x => String(x.id) === String(leadObj.id));
         if (idx !== -1) state.leads[idx] = payload;
         else state.leads.unshift(payload);
-        if (typeof demoLeads !== 'undefined') {
+        if (state.demo && typeof demoLeads !== 'undefined') {
           const dIdx = demoLeads.findIndex(x => String(x.id) === String(leadObj.id));
           if (dIdx !== -1) demoLeads[dIdx] = payload;
         }
       } else {
         state.leads.unshift(payload);
-        if (typeof demoLeads !== 'undefined') demoLeads.unshift(payload);
+        if (state.demo && typeof demoLeads !== 'undefined') demoLeads.unshift(payload);
       }
 
       localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
@@ -10280,13 +10334,13 @@ ${agencyBranding}
         const idx = state.properties.findIndex(p => String(p.id) === String(propObj.id));
         if (idx !== -1) state.properties[idx] = payload;
         else state.properties.unshift(payload);
-        if (typeof demoProperties !== 'undefined') {
+        if (state.demo && typeof demoProperties !== 'undefined') {
           const dIdx = demoProperties.findIndex(p => String(p.id) === String(propObj.id));
           if (dIdx !== -1) demoProperties[dIdx] = payload;
         }
       } else {
         state.properties.unshift(payload);
-        if (typeof demoProperties !== 'undefined') demoProperties.unshift(payload);
+        if (state.demo && typeof demoProperties !== 'undefined') demoProperties.unshift(payload);
       }
 
       safeSaveCollectionStorage('brokerai.properties', state.properties);
@@ -10734,13 +10788,13 @@ Best regards,
         const idx = state.followUps.findIndex(f => String(f.id) === String(fuObj.id));
         if (idx !== -1) state.followUps[idx] = payload;
         else state.followUps.unshift(payload);
-        if (typeof demoFollowUps !== 'undefined') {
+        if (state.demo && typeof demoFollowUps !== 'undefined') {
           const dIdx = demoFollowUps.findIndex(f => String(f.id) === String(fuObj.id));
           if (dIdx !== -1) demoFollowUps[dIdx] = payload;
         }
       } else {
         state.followUps.unshift(payload);
-        if (typeof demoFollowUps !== 'undefined') demoFollowUps.unshift(payload);
+        if (state.demo && typeof demoFollowUps !== 'undefined') demoFollowUps.unshift(payload);
       }
 
       localStorage.setItem('brokerai.followups', JSON.stringify(state.followUps));
@@ -13016,14 +13070,14 @@ Best regards,
         const idx = state.deals.findIndex(x => String(x.id) === String(dealObj.id));
         if (idx !== -1) state.deals[idx] = payload;
         else state.deals.unshift(payload);
-        if (typeof demoDeals !== 'undefined') {
+        if (state.demo && typeof demoDeals !== 'undefined') {
           const dIdx = demoDeals.findIndex(x => String(x.id) === String(dealObj.id));
           if (dIdx !== -1) demoDeals[dIdx] = payload;
           else demoDeals.unshift(payload);
         }
       } else {
         state.deals.unshift(payload);
-        if (typeof demoDeals !== 'undefined') demoDeals.unshift(payload);
+        if (state.demo && typeof demoDeals !== 'undefined') demoDeals.unshift(payload);
       }
 
       localStorage.setItem('brokerai.deals', JSON.stringify(state.deals));
@@ -16357,9 +16411,13 @@ Password: *${pass}*
       if (state.demo) {
         demoDocuments.unshift(doc);
       } else {
-        await request('/documents/generate-token-receipt', { method: 'POST', body: JSON.stringify(doc) }).catch(() => {
-          demoDocuments.unshift(doc);
-        });
+        if (!Array.isArray(state.documents)) state.documents = [];
+        state.documents.unshift(doc);
+        safeSaveCollectionStorage('brokerai.documents', state.documents);
+        await request('/documents/generate-token-receipt', { method: 'POST', body: JSON.stringify(doc) }).catch(() => {});
+        if (isProCloserUser()) {
+          pushProRecordToCloud('documents', doc);
+        }
       }
 
       close();
@@ -19069,14 +19127,14 @@ Best regards,
         const idx = state.commissions.findIndex(x => String(x.id) === String(commObj.id));
         if (idx !== -1) state.commissions[idx] = payload;
         else state.commissions.unshift(payload);
-        if (typeof demoCommissions !== 'undefined') {
+        if (state.demo && typeof demoCommissions !== 'undefined') {
           const dIdx = demoCommissions.findIndex(x => String(x.id) === String(commObj.id));
           if (dIdx !== -1) demoCommissions[dIdx] = payload;
           else demoCommissions.unshift(payload);
         }
       } else {
         state.commissions.unshift(payload);
-        if (typeof demoCommissions !== 'undefined') demoCommissions.unshift(payload);
+        if (state.demo && typeof demoCommissions !== 'undefined') demoCommissions.unshift(payload);
       }
 
       localStorage.setItem('brokerai.commissions', JSON.stringify(state.commissions));
