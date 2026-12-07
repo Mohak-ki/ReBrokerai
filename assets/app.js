@@ -389,6 +389,16 @@
     } catch {}
   }
 
+  async function safeClerkSignOut(clerkInstance) {
+    try {
+      const target = clerkInstance || await ensureClerkLoaded();
+      if (target && typeof target.signOut === 'function' && (target.user || target.session || target.client?.sessions?.length)) {
+        // Pass an explicit callback so @clerk/clerk-js does not full-page navigate to afterSignOutUrl ("/")
+        await target.signOut(() => {});
+      }
+    } catch {}
+  }
+
   function buildNormalizedClerkOtpError(err, email, fallbackMsg = 'Could not send Clerk verification code.') {
     const firstErr = err?.errors?.[0];
     const code = String(firstErr?.code || err?.code || '');
@@ -468,7 +478,7 @@
     }
 
     if (clerk.user || clerk.session) {
-      try { await clerk.signOut(); } catch {}
+      await safeClerkSignOut(clerk);
     }
     try {
       const si = await clerk.client.signIn.create({ identifier: normalized });
@@ -599,13 +609,13 @@
 
     const accessToken = await getClerkSessionJwt(true);
     if (!accessToken) {
-      try { await clerk.signOut(); } catch {}
+      await safeClerkSignOut(clerk);
       throw new Error('Clerk signed in, but could not generate a Supabase session token.');
     }
 
     const jwtEmail = getJwtEmailFromToken(accessToken);
     if (!jwtEmail) {
-      try { await clerk.signOut(); } catch {}
+      await safeClerkSignOut(clerk);
       throw new Error('Clerk token is missing "email" claim. Add {"role":"authenticated","email":"{{user.primary_email_address}}"} in Clerk -> Sessions -> Customize session token.');
     }
 
@@ -614,7 +624,7 @@
       clientRow = await fetchApprovedClientRow(normalized, accessToken);
       await registerClientDeviceSupabase(accessToken, clientRow);
     } catch (authErr) {
-      try { await clerk.signOut(); } catch {}
+      await safeClerkSignOut(clerk);
       throw authErr;
     }
 
@@ -5174,7 +5184,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v226 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v227 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -14028,7 +14038,7 @@ Password: *${pass}*
       if (getClerkConfig().configured) {
         try {
           const clerk = await ensureClerkLoaded();
-          if (clerk?.user || clerk?.session) await clerk.signOut();
+          await safeClerkSignOut(clerk);
         } catch {}
       }
       clearAuthSessionStorage();
@@ -21514,6 +21524,9 @@ Best regards,
 
       if (route === 'login' || route === 'auth/login' || route === 'auth') {
         state.page = 'login';
+        if (state.authStep === 'OTP' && document.querySelector('#otp-verify-form')) {
+          return;
+        }
         authView('login');
         return;
       }

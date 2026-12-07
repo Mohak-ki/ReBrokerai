@@ -1,11 +1,11 @@
-const CACHE_NAME = 'brokerai-v226';
+const CACHE_NAME = 'brokerai-v227';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=226',
+  './config.js?v=227',
   './manifest.json',
-  './assets/styles.css?v=226',
-  './assets/app.js?v=226',
+  './assets/styles.css?v=227',
+  './assets/app.js?v=227',
   './assets/icon-192.svg',
   './assets/thane-residences.jpg'
 ];
@@ -35,15 +35,13 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const reqUrl = new URL(req.url);
-  const isSameOrigin = reqUrl.origin === self.location.origin;
-  const fetchReq = isSameOrigin
-    ? new Request(req, { cache: 'no-store' })
-    : req;
+  if (reqUrl.origin !== self.location.origin) return;
+  const fetchReq = new Request(req, { cache: 'no-store' });
 
   event.respondWith(
     fetch(fetchReq)
       .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && isSameOrigin) {
+        if (networkResponse && networkResponse.status === 200) {
           const responseToCache = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, responseToCache));
         }
