@@ -4582,6 +4582,11 @@ aside.drawer {
 }
 
 /* --- PERFECT MINIMAL A4 PRINT & PDF EXPORT STYLING --- */
+#clerk-components {
+  position: relative;
+  z-index: 200000;
+}
+
 #brokerai-print-root {
   display: none;
 }

@@ -79,7 +79,7 @@
     } catch {}
   }
 
-  function loadClerkScriptWithFallback({ attrName, primarySrc, fallbackSrc, isReady, timeoutMs = 8000 }) {
+  function loadClerkScriptWithFallback({ attrName, primarySrc, fallbackSrc, isReady, timeoutMs = 15000 }) {
     if (isReady()) return Promise.resolve();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Clerk script load timed out. Check network connection.')), timeoutMs);
@@ -508,12 +508,17 @@
     let attemptRes = null;
     try {
       if (clerkOngoingFlow.mode === 'signUp') {
-        attemptRes = await clerkOngoingFlow.obj.attemptEmailAddressVerification({ code: token });
+        if (clerkOngoingFlow.obj?.verifications?.emailAddress?.status === 'verified') {
+          attemptRes = clerkOngoingFlow.obj;
+        } else {
+          attemptRes = await clerkOngoingFlow.obj.attemptEmailAddressVerification({ code: token });
+        }
       } else if (clerkOngoingFlow.mode === 'secondFactor') {
         attemptRes = await clerkOngoingFlow.obj.attemptSecondFactor({ strategy: 'email_code', code: token });
       } else {
         attemptRes = await clerkOngoingFlow.obj.attemptFirstFactor({ strategy: 'email_code', code: token });
       }
+      if (attemptRes) clerkOngoingFlow.obj = attemptRes;
     } catch (err) {
       const normErr = buildNormalizedClerkOtpError(err, normalized, 'Invalid or expired verification code.');
       throw normErr;
@@ -532,7 +537,9 @@
         throw sfErr;
       }
     }
-    // Clerk Core 3 Protect check (Turnstile / Speed Bump) resolution when required on sign-up/sign-in
+    // Clerk Core 3 Protect check (Turnstile / Speed Bump) resolution when required on sign-up/sign-in.
+    // Note: __internal_resolvePendingProtectCheck('signUp') resolves client.signUp ("signIn" !== 'signUp'),
+    // and __internal_resolvePendingProtectCheck('signIn') resolves client.signIn ("signUp" !== 'signIn').
     if (
       attemptRes &&
       attemptRes.status !== 'complete' &&
@@ -540,18 +547,41 @@
         attemptRes.status === 'needs_protect_check' ||
         (Array.isArray(attemptRes.missingFields) && attemptRes.missingFields.includes('protect_check')))
     ) {
-      if (typeof clerk.__internal_resolvePendingProtectCheck === 'function') {
-        try {
-          await clerk.__internal_resolvePendingProtectCheck(clerkOngoingFlow.mode === 'signUp' ? 'signIn' : 'signUp');
-          const refreshed = clerkOngoingFlow.mode === 'signUp' ? clerk.client?.signUp : clerk.client?.signIn;
+      const targetFlow = clerkOngoingFlow.mode === 'signUp' ? 'signUp' : 'signIn';
+      try {
+        if (!window.__internal_ClerkUICtor) {
+          const uiCfg = getClerkConfig();
+          const uiPrim = uiCfg.frontendApi ? `https://${uiCfg.frontendApi}/npm/@clerk/ui@1/dist/ui.browser.js` : '';
+          await loadClerkScriptWithFallback({
+            attrName: 'data-rebroker-clerk-ui',
+            primarySrc: uiPrim,
+            fallbackSrc: 'https://cdn.jsdelivr.net/npm/@clerk/ui@1/dist/ui.browser.js',
+            isReady: () => Boolean(window.__internal_ClerkUICtor)
+          }).catch(() => {});
+        }
+        if (typeof clerk.__internal_resolvePendingProtectCheck === 'function') {
+          await clerk.__internal_resolvePendingProtectCheck(targetFlow);
+          const refreshed = targetFlow === 'signUp' ? clerk.client?.signUp : clerk.client?.signIn;
           if (refreshed && refreshed.id === attemptRes.id) {
             attemptRes = refreshed;
           } else if (typeof attemptRes.reload === 'function') {
             attemptRes = await attemptRes.reload();
           }
-        } catch (protectErr) {
-          throw new Error(protectErr?.message || 'Security verification challenge was cancelled or failed. Please try again.');
         }
+        if (
+          attemptRes &&
+          attemptRes.status !== 'complete' &&
+          attemptRes.protectCheck &&
+          typeof clerk.__internal_openProtectCheckModal === 'function'
+        ) {
+          await clerk.__internal_openProtectCheckModal({ resource: attemptRes });
+          if (typeof attemptRes.reload === 'function') {
+            attemptRes = await attemptRes.reload();
+          }
+        }
+        if (attemptRes) clerkOngoingFlow.obj = attemptRes;
+      } catch (protectErr) {
+        throw new Error(protectErr?.message || 'Security verification challenge was cancelled or failed. Please try again.');
       }
     }
     if (!attemptRes || attemptRes.status !== 'complete' || !attemptRes.createdSessionId) {
@@ -5144,7 +5174,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v225 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v226 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
