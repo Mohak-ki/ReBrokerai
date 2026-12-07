@@ -8368,11 +8368,11 @@ Presented by *${state.user?.fullName || 'Aarav Mehta'}*
         </div>
 
         <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap;">
-          <button class="button secondary" id="close-cobroker-btn" style="flex:1;">Cancel</button>
-          <button class="button secondary" id="print-cobroker-mou-btn" style="flex:1.5;font-weight:700;">
+          <button type="button" class="button secondary" id="close-cobroker-btn" style="flex:1;">Cancel</button>
+          <button type="button" class="button secondary" id="print-cobroker-mou-btn" style="flex:1.5;font-weight:700;">
             🖨️ Print MoU PDF
           </button>
-          <button class="button primary" id="send-cobroker-wa-btn" style="flex:2;background:#15803d;font-weight:800;">
+          <button type="button" class="button primary" id="send-cobroker-wa-btn" style="flex:2;background:#15803d;font-weight:800;">
             💬 Send MoU on WhatsApp
           </button>
         </div>
