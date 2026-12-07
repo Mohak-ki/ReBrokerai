@@ -174,6 +174,49 @@
     return tok || null;
   }
 
+  let clerkKeepAliveTimer = null;
+  let clerkVisibilityBound = false;
+
+  function isClerkAuthActiveProvider() {
+    try {
+      return Boolean(
+        getClerkConfig().configured &&
+        typeof localStorage !== 'undefined' &&
+        localStorage.getItem('brokerai.authProvider') === 'clerk'
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function stopClerkTokenKeepAlive() {
+    if (clerkKeepAliveTimer) {
+      clearInterval(clerkKeepAliveTimer);
+      clerkKeepAliveTimer = null;
+    }
+  }
+
+  function startClerkTokenKeepAlive() {
+    if (!isClerkAuthActiveProvider()) {
+      stopClerkTokenKeepAlive();
+      return;
+    }
+    stopClerkTokenKeepAlive();
+    const refreshIfNeeded = async () => {
+      if (!isClerkAuthActiveProvider() || !state?.token || !state?.user) return;
+      try {
+        await refreshSupabaseAccessTokenOnce();
+      } catch {}
+    };
+    clerkKeepAliveTimer = setInterval(refreshIfNeeded, 40000);
+    if (!clerkVisibilityBound && typeof document !== 'undefined') {
+      clerkVisibilityBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') refreshIfNeeded();
+      });
+    }
+  }
+
   let refreshTokenInFlight = null;
 
   async function refreshSupabaseAccessTokenOnce() {
@@ -225,7 +268,7 @@
       throw new Error('SUPABASE_NOT_CONFIGURED');
     }
     let effectiveToken = bearerToken;
-    if (effectiveToken && !_retriedRefresh && getClerkConfig().configured && typeof state !== 'undefined' && effectiveToken === state?.token && typeof isJwtExpired === 'function' && isJwtExpired(effectiveToken)) {
+    if (effectiveToken && !_retriedRefresh && getClerkConfig().configured && typeof state !== 'undefined' && effectiveToken === state?.token && typeof isJwtExpired === 'function' && isJwtExpired(effectiveToken, 10000)) {
       const fresh = await refreshSupabaseAccessTokenOnce();
       if (fresh) effectiveToken = fresh;
     }
@@ -760,6 +803,7 @@
     }
 
     state.authStep = 'EMAIL';
+    startClerkTokenKeepAlive();
     if (planTier === 'pro' && !isSuperAdmin && typeof startProCloudSync === 'function') {
       startProCloudSync({ runMigration: true }).catch(() => {});
     }
@@ -2973,6 +3017,15 @@ const demoDocuments = [
 
 
   
+  function clearAuthTokensOnly() {
+    try {
+      [
+        'brokerai.token', 'brokerai.refreshToken', 'brokerai.authProvider', 'brokerai.user', 'brokerai.demo',
+        'brokerai.owner_auth', 'brokerai.activeLicense', 'brokerai.boundDevices'
+      ].forEach(k => localStorage.removeItem(k));
+    } catch {}
+  }
+
   function clearAuthSessionStorage() {
     try {
       [
@@ -3014,7 +3067,7 @@ const demoDocuments = [
     return true;
   }
 
-  function isJwtExpired(token) {
+  function isJwtExpired(token, skewMs = 0) {
     if (!token || typeof token !== 'string') return true;
     const parts = token.split('.');
     if (parts.length !== 3) return false; // Non-JWT opaque tokens validated via state.user + API
@@ -3027,7 +3080,7 @@ const demoDocuments = [
       if (!jsonStr) return false;
       const payload = JSON.parse(jsonStr);
       if (payload && typeof payload.exp === 'number') {
-        return Date.now() >= (payload.exp * 1000);
+        return (Date.now() + skewMs) >= (payload.exp * 1000);
       }
       return false;
     } catch {
@@ -3044,7 +3097,16 @@ const demoDocuments = [
     const tok = state.token;
     if (!tok || typeof tok !== 'string' || !tok.trim() || tok === 'demo-vip-token') return false;
     if (!state.user || typeof state.user !== 'object' || (!state.user.email && !state.user.fullName)) return false;
-    if (isJwtExpired(tok)) return false;
+    if (isJwtExpired(tok)) {
+      if (isClerkAuthActiveProvider()) {
+        if (clerkInstance && clerkInstance.loaded && !clerkInstance.session) {
+          return false;
+        }
+        setTimeout(() => { refreshSupabaseAccessTokenOnce().catch(() => {}); }, 0);
+        return true;
+      }
+      return false;
+    }
     return true;
   }
 
@@ -5184,7 +5246,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v227 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v228 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -5924,7 +5986,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="visit-form">
+      <form class="form" id="visit-form" onsubmit="return false;">
         <div id="visit-notice"></div>
         <div class="form-section">
           <h3>Visit Details</h3>
@@ -6278,7 +6340,7 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="feedback-form">
+      <form class="form" id="feedback-form" onsubmit="return false;">
         <div id="feedback-notice"></div>
         <div class="form-section">
           <h3>Showing Outcome</h3>
@@ -9545,7 +9607,7 @@ ${agencyBranding}
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="property-form">
+      <form class="form" id="property-form" onsubmit="return false;">
         <div id="property-notice"></div>
 
         <!-- SECTION 1: CATEGORY & DYNAMIC TYPE -->
@@ -10555,7 +10617,7 @@ Best regards,
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="followup-form">
+      <form class="form" id="followup-form" onsubmit="return false;">
         <div id="followup-notice"></div>
         <div class="form-section">
           <h3>Follow-up details</h3>
@@ -12657,7 +12719,7 @@ Best regards,
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="deal-form">
+      <form class="form" id="deal-form" onsubmit="return false;">
         <div id="deal-notice"></div>
         <div class="form-section">
           <h3>Deal & Transaction Configuration</h3>
@@ -14027,6 +14089,7 @@ Password: *${pass}*
 
     // Signout Handlers (releases active device slot on Supabase cleanly)
     const handleSignOut = async () => {
+      stopClerkTokenKeepAlive();
       if (typeof stopProCloudSync === 'function') stopProCloudSync();
       const tokenToRevoke = state.token;
       try {
@@ -16025,7 +16088,7 @@ Password: *${pass}*
         <button class="close">×</button>
       </div>
 
-      <form class="form" id="receipt-form">
+      <form class="form" id="receipt-form" onsubmit="return false;">
         <div id="receipt-notice"></div>
 
         <!-- SECTION 1: BUYER DETAILS -->
@@ -16626,7 +16689,7 @@ Password: *${pass}*
         <button class="filter-tab ${state.settingsTab === 'SYNC_BACKUP' ? 'active' : ''}" data-stab="SYNC_BACKUP">🔐 Security, Sync & Backup</button>
       </div>
 
-      <form id="agency-settings-form">
+      <form id="agency-settings-form" onsubmit="return false;">
         <!-- TAB 1: AGENCY PROFILE & RERA -->
         <div id="tab-agency-rera" style="display:${state.settingsTab === 'AGENCY_RERA' ? 'block' : 'none'};">
           <section class="settings-group-card">
@@ -18828,7 +18891,7 @@ Best regards,
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="comm-form">
+      <form class="form" id="comm-form" onsubmit="return false;">
         <div id="comm-notice"></div>
         <div class="form-section">
           <h3>Commission & Revenue Split</h3>
@@ -21309,7 +21372,7 @@ Best regards,
         </div>
         <button class="close">×</button>
       </div>
-      <form class="form" id="grant-package-form">
+      <form class="form" id="grant-package-form" onsubmit="return false;">
         <div id="grant-notice"></div>
         <div class="form-section">
           <h3>Agent & Agency Information</h3>
@@ -21409,6 +21472,11 @@ Best regards,
 
       if (!agencyName || !ownerName || !email || !phone) {
         drawer.querySelector('#grant-notice').innerHTML = '<div class="notice error">Please fill in Agency Name, Agent Name, Authorized Login Email, and WhatsApp Phone.</div>';
+        return;
+      }
+      const ownerSelfEmail = String(state?.user?.email || '').trim().toLowerCase();
+      if (state?.user?.role === 'SUPER_ADMIN' && ownerSelfEmail && email === ownerSelfEmail) {
+        drawer.querySelector('#grant-notice').innerHTML = '<div class="notice error">That is your own Super Admin email! Enter the partner broker\'s email address instead so your Super Admin role is not overwritten.</div>';
         return;
       }
 
@@ -21532,7 +21600,7 @@ Best regards,
       }
 
       if (!isAuthenticatedSession()) {
-        clearAuthSessionStorage();
+        clearAuthTokensOnly();
         state.token = null;
         state.refreshToken = null;
         state.user = null;
@@ -21769,7 +21837,10 @@ Best regards,
         if (restored && typeof render === 'function') render();
       }).catch(() => {});
     }
-    if (state.token) syncSupabaseClientSessionOnBoot();
+    if (state.token) {
+      syncSupabaseClientSessionOnBoot();
+      startClerkTokenKeepAlive();
+    }
     render();
   }
 
@@ -21794,7 +21865,7 @@ Best regards,
             try { localStorage.setItem('brokerai.token', freshTok); } catch {}
           }
         } else if (localStorage.getItem('brokerai.authProvider') === 'clerk') {
-          clearAuthSessionStorage();
+          clearAuthTokensOnly();
           state.token = null;
           state.user = null;
         }
