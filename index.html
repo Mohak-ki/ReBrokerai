@@ -53,7 +53,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
 
-    <link rel="stylesheet" href="assets/styles.css?v=231" />
+    <link rel="stylesheet" href="assets/styles.css?v=232" />
   </head>
   <body>
     <div id="app">
@@ -85,31 +85,117 @@
         </section>
       </div>
     </div>
-    <script src="config.js?v=231"></script>
-    <script src="assets/app.js?v=231"></script>
+    <script src="config.js?v=232"></script>
+    <script src="assets/app.js?v=232"></script>
     <script>
-      if ('serviceWorker' in navigator) {
-        const hadSwController = Boolean(navigator.serviceWorker.controller);
+      window.__BROKERAI_BUILD__ = 'brokerai-v232';
+      (function setupAutoUpdater() {
+        const CURRENT_BUILD = window.__BROKERAI_BUILD__;
+        let swReg = null;
         let swReloading = false;
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=231')
-            .then(reg => {
-              console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
-              reg.update();
-            })
-            .catch(err => console.log('ServiceWorker registration failed:', err));
-        });
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          if (!hadSwController || swReloading) return;
+        let pendingTargetBuild = '';
+        let lastCheckAt = 0;
+
+        function isBrokerBusyEditing() {
           if (document.querySelector('#otp-verify-form, #otp-email-form, .drawer-backdrop, .modal-backdrop, .spotlight-backdrop')) {
-            console.log('ServiceWorker updated, deferring reload while form or modal is active.');
+            return true;
+          }
+          const active = document.activeElement;
+          if (active && /^(INPUT|TEXTAREA|SELECT)$/i.test(active.tagName || '')) {
+            return true;
+          }
+          return false;
+        }
+
+        function safeApplyAppUpdate(targetBuild) {
+          if (swReloading) return;
+          const resolvedBuild = targetBuild || pendingTargetBuild;
+          if (isBrokerBusyEditing()) {
+            pendingTargetBuild = resolvedBuild || 'pending';
             return;
           }
+          if (resolvedBuild) {
+            try {
+              if (sessionStorage.getItem('brokerai.autoReloadTo') === resolvedBuild) return;
+              sessionStorage.setItem('brokerai.autoReloadTo', resolvedBuild);
+            } catch {}
+          }
           swReloading = true;
-          console.log('ServiceWorker updated, reload to apply fresh version.');
-          window.location.reload();
+          pendingTargetBuild = '';
+          const finishReload = () => { window.location.reload(); };
+          if ('caches' in window) {
+            caches.keys()
+              .then(keys => Promise.all(keys.map(k => (k !== CURRENT_BUILD ? caches.delete(k) : Promise.resolve()))))
+              .then(finishReload)
+              .catch(finishReload);
+          } else {
+            finishReload();
+          }
+        }
+
+        async function checkForLiveAppUpdate(force = false) {
+          if (swReloading || navigator.onLine === false) return;
+          const now = Date.now();
+          if (!force && now - lastCheckAt < 60000) return;
+          lastCheckAt = now;
+          try {
+            if (swReg) swReg.update().catch(() => {});
+            const res = await fetch('./sw.js?t=' + now, { cache: 'no-store' });
+            if (!res.ok) return;
+            const txt = await res.text();
+            const m = txt.match(/CACHE_NAME\s*=\s*['"](brokerai-v\d+)['"]/);
+            const serverBuild = m ? m[1] : '';
+            if (serverBuild && serverBuild !== CURRENT_BUILD) {
+              if (swReg && swReg.waiting) {
+                try { swReg.waiting.postMessage('SKIP_WAITING'); } catch {}
+              }
+              safeApplyAppUpdate(serverBuild);
+            }
+          } catch {}
+        }
+
+        window.__checkBrokerAiUpdateNow = () => checkForLiveAppUpdate(true);
+
+        if ('serviceWorker' in navigator) {
+          const hadSwController = Boolean(navigator.serviceWorker.controller);
+          window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./sw.js?v=232')
+              .then(reg => {
+                swReg = reg;
+                console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
+                reg.update();
+              })
+              .catch(err => console.log('ServiceWorker registration failed:', err));
+          });
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            if (!hadSwController || swReloading) return;
+            safeApplyAppUpdate('sw-controllerchange');
+          });
+        }
+
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            checkForLiveAppUpdate(false);
+          }
         });
-      }
+        window.addEventListener('online', () => {
+          checkForLiveAppUpdate(true);
+        });
+        setInterval(() => {
+          if (pendingTargetBuild && !isBrokerBusyEditing()) {
+            safeApplyAppUpdate(pendingTargetBuild);
+            return;
+          }
+          if (document.visibilityState === 'visible') {
+            checkForLiveAppUpdate(false);
+          }
+        }, 5 * 60 * 1000);
+        setInterval(() => {
+          if (pendingTargetBuild && !isBrokerBusyEditing()) {
+            safeApplyAppUpdate(pendingTargetBuild);
+          }
+        }, 3000);
+      })();
     </script>
   </body>
 </html>

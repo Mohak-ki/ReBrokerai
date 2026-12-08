@@ -1,17 +1,23 @@
-const CACHE_NAME = 'brokerai-v231';
+const CACHE_NAME = 'brokerai-v232';
 const ASSETS = [
   './',
   './index.html',
-  './config.js?v=231',
+  './config.js?v=232',
   './manifest.json',
-  './assets/styles.css?v=231',
-  './assets/app.js?v=231',
+  './assets/styles.css?v=232',
+  './assets/app.js?v=232',
   './assets/icon-192.svg',
   './assets/thane-residences.jpg'
 ];
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

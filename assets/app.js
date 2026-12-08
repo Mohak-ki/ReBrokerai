@@ -9,7 +9,7 @@
       const raw = localStorage.getItem('brokerai.diagErrors');
       const list = raw ? JSON.parse(raw) : [];
       const arr = Array.isArray(list) ? list : [];
-      arr.unshift({ at: new Date().toISOString(), build: 'v231', kind, hash, message: cleanMsg });
+      arr.unshift({ at: new Date().toISOString(), build: 'v232', kind, hash, message: cleanMsg });
       localStorage.setItem('brokerai.diagErrors', JSON.stringify(arr.slice(0, 20)));
     } catch {}
   }
@@ -5426,7 +5426,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v231 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v232 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -17591,7 +17591,7 @@ Password: *${pass}*
         let diagErrs = [];
         try { diagErrs = JSON.parse(localStorage.getItem('brokerai.diagErrors') || '[]'); } catch {}
         const report = {
-          build: 'v231',
+          build: 'v232',
           online: typeof navigator !== 'undefined' ? navigator.onLine : true,
           route: window.location.hash || '#/',
           plan: state?.currentPlan || 'unknown',
