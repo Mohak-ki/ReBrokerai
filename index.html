@@ -53,7 +53,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
 
-    <link rel="stylesheet" href="assets/styles.css?v=230" />
+    <link rel="stylesheet" href="assets/styles.css?v=231" />
   </head>
   <body>
     <div id="app">
@@ -85,14 +85,14 @@
         </section>
       </div>
     </div>
-    <script src="config.js?v=230"></script>
-    <script src="assets/app.js?v=230"></script>
+    <script src="config.js?v=231"></script>
+    <script src="assets/app.js?v=231"></script>
     <script>
       if ('serviceWorker' in navigator) {
         const hadSwController = Boolean(navigator.serviceWorker.controller);
         let swReloading = false;
         window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js?v=230')
+          navigator.serviceWorker.register('./sw.js?v=231')
             .then(reg => {
               console.log('✅ BrokerAI PWA ServiceWorker Registered:', reg.scope);
               reg.update();
@@ -101,8 +101,8 @@
         });
         navigator.serviceWorker.addEventListener('controllerchange', () => {
           if (!hadSwController || swReloading) return;
-          if (document.querySelector('#otp-verify-form, #otp-email-form')) {
-            console.log('ServiceWorker updated, deferring reload while login form is active.');
+          if (document.querySelector('#otp-verify-form, #otp-email-form, .drawer-backdrop, .modal-backdrop, .spotlight-backdrop')) {
+            console.log('ServiceWorker updated, deferring reload while form or modal is active.');
             return;
           }
           swReloading = true;

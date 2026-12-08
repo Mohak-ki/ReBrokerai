@@ -2,6 +2,27 @@
   const app = document.querySelector('#app');
   const apiBase = window.__BROKERAI_CONFIG__?.apiBaseUrl;
 
+  function recordDiagError(kind, msg) {
+    try {
+      const cleanMsg = String(msg || 'Unknown error').slice(0, 220);
+      const hash = typeof window !== 'undefined' ? (window.location.hash || '#/') : '#/';
+      const raw = localStorage.getItem('brokerai.diagErrors');
+      const list = raw ? JSON.parse(raw) : [];
+      const arr = Array.isArray(list) ? list : [];
+      arr.unshift({ at: new Date().toISOString(), build: 'v231', kind, hash, message: cleanMsg });
+      localStorage.setItem('brokerai.diagErrors', JSON.stringify(arr.slice(0, 20)));
+    } catch {}
+  }
+  if (typeof window !== 'undefined' && !window.__rebrokerDiagBound) {
+    window.__rebrokerDiagBound = true;
+    window.addEventListener('error', (ev) => {
+      recordDiagError('error', ev?.error?.message || ev?.message || 'Script error');
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      recordDiagError('rejection', ev?.reason?.message || ev?.reason || 'Unhandled promise rejection');
+    });
+  }
+
   function getSupabaseConfig() {
     const cfg = (typeof window !== 'undefined' && window.__BROKERAI_CONFIG__) || {};
     let lsUrl = '';
@@ -1790,10 +1811,35 @@
     });
   }
 
+  function getActiveStorageOwnerTag() {
+    try {
+      if (typeof state !== 'undefined' && state?.user?.email) {
+        return String(state.user.email).trim().toLowerCase();
+      }
+    } catch {}
+    try {
+      return String(localStorage.getItem('brokerai.lastAccountEmail') || '').trim().toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  function hasMismatchedStorageOwner() {
+    try {
+      const activeOwner = getActiveStorageOwnerTag();
+      const taggedOwner = String(localStorage.getItem('brokerai.storageOwnerEmail') || '').trim().toLowerCase();
+      return Boolean(activeOwner && taggedOwner && taggedOwner !== activeOwner);
+    } catch {
+      return false;
+    }
+  }
+
   function safeSaveCollectionStorage(lsKey, dataArr) {
     const clean = Array.isArray(dataArr) ? dataArr : [];
     idbPutCollection(lsKey, clean);
     try {
+      const ownerTag = getActiveStorageOwnerTag();
+      if (ownerTag) localStorage.setItem('brokerai.storageOwnerEmail', ownerTag);
       localStorage.setItem(lsKey, JSON.stringify(clean));
       return true;
     } catch {
@@ -1811,6 +1857,7 @@
   async function hydrateWorkspaceCollectionsFromIdb() {
     if (typeof indexedDB === 'undefined') return false;
     if (isE2EEEnabled() && !isE2EEUnlocked()) return false;
+    if (hasMismatchedStorageOwner()) return false;
     let restoredAny = false;
     const targets = [
       { lsKey: 'brokerai.properties', stateKey: 'properties' },
@@ -2829,6 +2876,16 @@ const demoDocuments = [
       }));
   }
 
+  function freezeSampleDemoPool(arr) {
+    if (!Array.isArray(arr)) return;
+    try {
+      arr.forEach(item => {
+        if (item && typeof item === 'object') Object.freeze(item);
+      });
+      Object.freeze(arr);
+    } catch {}
+  }
+
   const INITIAL_SAMPLE_DEMO_POOLS = [
     snapshotSampleDemoPool(typeof demoLeads !== 'undefined' ? demoLeads : []),
     snapshotSampleDemoPool(typeof demoProperties !== 'undefined' ? demoProperties : []),
@@ -2848,6 +2905,16 @@ const demoDocuments = [
       { id: 'agent-4', email: 'rohan@mehtarealty.in' }
     ]
   ];
+
+  [
+    typeof demoLeads !== 'undefined' ? demoLeads : null,
+    typeof demoProperties !== 'undefined' ? demoProperties : null,
+    typeof demoFollowUps !== 'undefined' ? demoFollowUps : null,
+    typeof demoVisits !== 'undefined' ? demoVisits : null,
+    typeof demoDeals !== 'undefined' ? demoDeals : null,
+    typeof demoCommissions !== 'undefined' ? demoCommissions : null,
+    typeof demoDocuments !== 'undefined' ? demoDocuments : null
+  ].forEach(freezeSampleDemoPool);
 
   function isSampleDemoRecord(item) {
     if (!item || typeof item !== 'object') return false;
@@ -2910,6 +2977,10 @@ const demoDocuments = [
   }
 
   function getStoredCollection(keys, demoFallback) {
+    if (hasMismatchedStorageOwner()) {
+      clearWorkspaceToEmpty();
+      return [];
+    }
     const cleanMode = (() => {
       try { return localStorage.getItem('brokerai.cleanStart') === 'true'; } catch { return false; }
     })();
@@ -2940,6 +3011,9 @@ const demoDocuments = [
     try {
       localStorage.setItem('brokerai.cleanStart', 'true');
       localStorage.setItem('brokerai.sampleDismissed', 'true');
+      const ownerTag = getActiveStorageOwnerTag();
+      if (ownerTag) localStorage.setItem('brokerai.storageOwnerEmail', ownerTag);
+      else localStorage.removeItem('brokerai.storageOwnerEmail');
     } catch {}
     ['brokerai.leads', 'brokerai.properties', 'brokerai.documents', 'brokerai.visits',
      'brokerai.siteVisits', 'brokerai.deals', 'brokerai.commissions', 'brokerai.followups',
@@ -3118,7 +3192,7 @@ const demoDocuments = [
       [
         'brokerai.token', 'brokerai.refreshToken', 'brokerai.authProvider', 'brokerai.user', 'brokerai.demo',
         'brokerai.owner_auth', 'brokerai.activeLicense', 'brokerai.boundDevices',
-        'brokerai.lastAccountEmail', 'brokerai.cleanStart', 'brokerai.sampleDismissed',
+        'brokerai.lastAccountEmail', 'brokerai.storageOwnerEmail', 'brokerai.cleanStart', 'brokerai.sampleDismissed',
         ...crmCollectionKeys
       ].forEach(k => localStorage.removeItem(k));
     } catch {}
@@ -5352,7 +5426,7 @@ const demoDocuments = [
             <button type="button" id="auth-back-home-btn" style="background:none;border:none;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;padding:2px 8px;">
               ← Back to CRM Home &amp; Overview
             </button>
-            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v230 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px;">Build v231 · Clerk Core 3 (${isClerkActive ? 'Active' : 'Standby'})</div>
           </div>
         </section>
         ${renderMonthlyPlansSection(false, 'auth-plans', 'auth-plans-section')}
@@ -6381,16 +6455,11 @@ _Feel free to reach our team at ${state.user?.fullName ? `${state.user.fullName}
           const idx = state.visits.findIndex(x => String(x.id) === String(visitObj.id));
           if (idx !== -1) state.visits[idx] = newVisit;
           else state.visits.unshift(newVisit);
-          if (state.demo && typeof demoVisits !== 'undefined') {
-            const dIdx = demoVisits.findIndex(x => String(x.id) === String(visitObj.id));
-            if (dIdx !== -1) demoVisits[dIdx] = newVisit;
-            else demoVisits.unshift(newVisit);
-          }
         } else {
           state.visits.unshift(newVisit);
-          if (state.demo && typeof demoVisits !== 'undefined') demoVisits.unshift(newVisit);
         }
-        localStorage.setItem('brokerai.visits', JSON.stringify(state.visits));
+        safeSaveCollectionStorage('brokerai.visits', state.visits);
+        try { localStorage.setItem('brokerai.siteVisits', JSON.stringify(state.visits)); } catch {}
         if (isPro && typeof pushProRecordToCloud === 'function') {
           pushProRecordToCloud('visits', newVisit);
         }
@@ -7959,16 +8028,11 @@ Best regards,
         const idx = state.leads.findIndex(x => String(x.id) === String(leadObj.id));
         if (idx !== -1) state.leads[idx] = payload;
         else state.leads.unshift(payload);
-        if (state.demo && typeof demoLeads !== 'undefined') {
-          const dIdx = demoLeads.findIndex(x => String(x.id) === String(leadObj.id));
-          if (dIdx !== -1) demoLeads[dIdx] = payload;
-        }
       } else {
         state.leads.unshift(payload);
-        if (state.demo && typeof demoLeads !== 'undefined') demoLeads.unshift(payload);
       }
 
-      localStorage.setItem('brokerai.leads', JSON.stringify(state.leads));
+      safeSaveCollectionStorage('brokerai.leads', state.leads);
       if (typeof pushProRecordToCloud === 'function' && isProCloserUser()) {
         pushProRecordToCloud('leads', payload);
       }
@@ -10386,13 +10450,8 @@ ${agencyBranding}
         const idx = state.properties.findIndex(p => String(p.id) === String(propObj.id));
         if (idx !== -1) state.properties[idx] = payload;
         else state.properties.unshift(payload);
-        if (state.demo && typeof demoProperties !== 'undefined') {
-          const dIdx = demoProperties.findIndex(p => String(p.id) === String(propObj.id));
-          if (dIdx !== -1) demoProperties[dIdx] = payload;
-        }
       } else {
         state.properties.unshift(payload);
-        if (state.demo && typeof demoProperties !== 'undefined') demoProperties.unshift(payload);
       }
 
       safeSaveCollectionStorage('brokerai.properties', state.properties);
@@ -10840,17 +10899,12 @@ Best regards,
         const idx = state.followUps.findIndex(f => String(f.id) === String(fuObj.id));
         if (idx !== -1) state.followUps[idx] = payload;
         else state.followUps.unshift(payload);
-        if (state.demo && typeof demoFollowUps !== 'undefined') {
-          const dIdx = demoFollowUps.findIndex(f => String(f.id) === String(fuObj.id));
-          if (dIdx !== -1) demoFollowUps[dIdx] = payload;
-        }
       } else {
         state.followUps.unshift(payload);
-        if (state.demo && typeof demoFollowUps !== 'undefined') demoFollowUps.unshift(payload);
       }
 
-      localStorage.setItem('brokerai.followups', JSON.stringify(state.followUps));
-      localStorage.setItem('brokerai.followUps', JSON.stringify(state.followUps));
+      safeSaveCollectionStorage('brokerai.followUps', state.followUps);
+      try { localStorage.setItem('brokerai.followups', JSON.stringify(state.followUps)); } catch {}
       showToast(`✓ Follow-up for "${esc(selectedLead.name)}" scheduled!`, 'success');
 
       if (!state.demo && state.token) {
@@ -13122,17 +13176,11 @@ Best regards,
         const idx = state.deals.findIndex(x => String(x.id) === String(dealObj.id));
         if (idx !== -1) state.deals[idx] = payload;
         else state.deals.unshift(payload);
-        if (state.demo && typeof demoDeals !== 'undefined') {
-          const dIdx = demoDeals.findIndex(x => String(x.id) === String(dealObj.id));
-          if (dIdx !== -1) demoDeals[dIdx] = payload;
-          else demoDeals.unshift(payload);
-        }
       } else {
         state.deals.unshift(payload);
-        if (state.demo && typeof demoDeals !== 'undefined') demoDeals.unshift(payload);
       }
 
-      localStorage.setItem('brokerai.deals', JSON.stringify(state.deals));
+      safeSaveCollectionStorage('brokerai.deals', state.deals);
       if (isProCloserUser() && typeof pushProRecordToCloud === 'function') {
         pushProRecordToCloud('deals', payload);
       }
@@ -16460,12 +16508,10 @@ Password: *${pass}*
         verifiedAt: new Date().toISOString()
       };
 
-      if (state.demo) {
-        demoDocuments.unshift(doc);
-      } else {
-        if (!Array.isArray(state.documents)) state.documents = [];
-        state.documents.unshift(doc);
-        safeSaveCollectionStorage('brokerai.documents', state.documents);
+      if (!Array.isArray(state.documents)) state.documents = [];
+      state.documents.unshift(doc);
+      safeSaveCollectionStorage('brokerai.documents', state.documents);
+      if (!state.demo) {
         await request('/documents/generate-token-receipt', { method: 'POST', body: JSON.stringify(doc) }).catch(() => {});
         if (isProCloserUser()) {
           pushProRecordToCloud('documents', doc);
@@ -17227,6 +17273,9 @@ Password: *${pass}*
               <button type="button" class="button secondary" id="clear-pwa-cache-btn" style="font-weight:700;">
                 🔄 Refresh App Cache
               </button>
+              <button type="button" class="button secondary" id="copy-diag-report-btn" style="font-weight:700;">
+                📋 Copy Support Diagnostics
+              </button>
               ${state.user?.role === 'SUPER_ADMIN' ? `
                 <button type="button" class="button secondary" id="reset-clean-demo-btn" style="color:#b91c1c;border-color:#fecaca;background:#fef2f2;font-weight:700;">
                   ↺ Reload Sample Dataset
@@ -17519,13 +17568,46 @@ Password: *${pass}*
 
     const clearCacheBtn = document.querySelector('#clear-pwa-cache-btn');
     if (clearCacheBtn) {
-      clearCacheBtn.onclick = () => {
-        if ('caches' in window) {
-          caches.keys().then(keys => Promise.all(keys.map(k => caches.delete(k)))).then(() => {
-            showToast('✓ Offline PWA Cache cleared successfully!', 'success');
-          });
-        } else {
-          showToast('✓ Cache cleared!', 'success');
+      clearCacheBtn.onclick = async () => {
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map(k => caches.delete(k)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map(r => r.update().catch(() => {})));
+          }
+          showToast('✓ App cache refreshed cleanly (login & data preserved)!', 'success');
+        } catch {
+          showToast('✓ Cache refreshed!', 'success');
+        }
+      };
+    }
+
+    const copyDiagBtn = document.querySelector('#copy-diag-report-btn');
+    if (copyDiagBtn) {
+      copyDiagBtn.onclick = async () => {
+        let diagErrs = [];
+        try { diagErrs = JSON.parse(localStorage.getItem('brokerai.diagErrors') || '[]'); } catch {}
+        const report = {
+          build: 'v231',
+          online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+          route: window.location.hash || '#/',
+          plan: state?.currentPlan || 'unknown',
+          role: state?.user?.role || 'unknown',
+          authProvider: localStorage.getItem('brokerai.authProvider') || 'default',
+          proSync: state?.proSync ? { status: state.proSync.status, pendingCount: state.proSync.pendingCount, lastSyncAt: state.proSync.lastSyncAt } : null,
+          e2eeEnabled: isE2EEEnabled(),
+          recentErrors: Array.isArray(diagErrs) ? diagErrs.slice(0, 10) : []
+        };
+        const text = JSON.stringify(report, null, 2);
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('✓ Support diagnostic report copied to clipboard (zero client/property data included)!', 'success');
+        } catch {
+          showToast('Diagnostics ready in console (clipboard blocked).', 'info');
+          console.log('ReBrokerAI Support Diagnostics:', text);
         }
       };
     }
@@ -19179,17 +19261,11 @@ Best regards,
         const idx = state.commissions.findIndex(x => String(x.id) === String(commObj.id));
         if (idx !== -1) state.commissions[idx] = payload;
         else state.commissions.unshift(payload);
-        if (state.demo && typeof demoCommissions !== 'undefined') {
-          const dIdx = demoCommissions.findIndex(x => String(x.id) === String(commObj.id));
-          if (dIdx !== -1) demoCommissions[dIdx] = payload;
-          else demoCommissions.unshift(payload);
-        }
       } else {
         state.commissions.unshift(payload);
-        if (state.demo && typeof demoCommissions !== 'undefined') demoCommissions.unshift(payload);
       }
 
-      localStorage.setItem('brokerai.commissions', JSON.stringify(state.commissions));
+      safeSaveCollectionStorage('brokerai.commissions', state.commissions);
       if (isPro && typeof pushProRecordToCloud === 'function') {
         pushProRecordToCloud('commissions', payload);
       }

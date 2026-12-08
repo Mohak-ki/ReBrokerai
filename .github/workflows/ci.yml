@@ -1,0 +1,32 @@
+name: ReBrokerAI CI Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Verify JavaScript syntax
+        run: node --check assets/app.js
+
+      - name: Run OTP gate & RLS security tests
+        run: |
+          node tests/test_auth_otp_gate.js
+          node tests/test_supabase_email_otp.js
+          node tests/test_home_before_login.js
+
+      - name: Run Headless Chrome Full E2E Audit
+        run: |
+          CHROME_PATH=/usr/bin/google-chrome node tests/audit_chrome_e2e.js
